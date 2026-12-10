@@ -1,12 +1,14 @@
 {
-  "blaise-lsp - Server and protocol engine design"
+  blaise-lsp - Language Server for Blaise (Object Pascal)
+  Server lifecycle state machine, protocol dispatcher, document sync, and diagnostics.
 }
 unit Lsp.Server;
 
 interface
 
 uses
-  SysUtils, Classes, Streams, StrUtils, Generics.Collections, Json.Types, Json.Parser, Json.Writer,
+  SysUtils, Classes, Streams, StrUtils, Generics.Collections,
+  Json.Types, Json.Parser, Json.Writer,
   Lsp.Types, Lsp.Transport, Lsp.Text;
 
 type
@@ -80,19 +82,20 @@ type
     FActiveRequestsLock: TCriticalSection;
     FHandler: ILspRequestHandler;
     FNextServerReqId: Int64;
-    
+
     function HandleInitialize(const AId: TJsonRpcId; AParams: TJSONData): string;
-    function HandleInitialized(AParams: TJSONData): string;
+    procedure HandleInitialized(AParams: TJSONData);
     function HandleShutdown(const AId: TJsonRpcId): string;
-    function HandleExit: string;
-    function HandleCancelRequest(AParams: TJSONData): string;
-    function HandleDidOpen(AParams: TJSONData): string;
-    function HandleDidChange(AParams: TJSONData): string;
-    function HandleDidSave(AParams: TJSONData): string;
-    function HandleDidClose(AParams: TJSONData): string;
-    function HandleWorkspaceFolders(AParams: TJSONData): string;
-    function HandleDidChangeWatchedFiles(AParams: TJSONData): string;
-    
+    procedure HandleExit;
+    procedure HandleCancelRequest(AParams: TJSONData);
+    procedure HandleDidOpen(AParams: TJSONData);
+    procedure HandleDidChange(AParams: TJSONData);
+    procedure HandleDidSave(AParams: TJSONData);
+    procedure HandleDidClose(AParams: TJSONData);
+    procedure HandleWorkspaceFolders(AParams: TJSONData);
+    procedure HandleDidChangeConfiguration(AParams: TJSONData);
+    procedure HandleDidChangeWatchedFiles(AParams: TJSONData);
+
     procedure RegisterActiveRequest(const AIdKey: string; AToken: TCancelToken);
     procedure UnregisterActiveRequest(const AIdKey: string);
   public
@@ -100,10 +103,10 @@ type
     destructor Destroy; override;
 
     function ProcessSingleMessage(const ABody: string): Boolean;
-    function Run(): Int32;
+    function Run: Int32;
 
     procedure PublishDiagnostics(const AUri: string; AVersion: Int64; AHasVersion: Boolean; const ADiags: array of TLspDiagnostic);
-    procedure RequestDiagnosticRefresh();
+    procedure RequestDiagnosticRefresh;
 
     property Documents: TDocumentStore read FDocuments;
     property ClientCaps: TClientCapabilities read FClientCaps;
@@ -116,6 +119,22 @@ type
   end;
 
 implementation
+
+function BuildRangeJson(const ARange: TLspRange): TJSONObject;
+var
+  StartObj, EndObj: TJSONObject;
+begin
+  Result := TJSONObject.Create();
+  StartObj := TJSONObject.Create();
+  StartObj.Add('line', Int64(ARange.StartPos.Line));
+  StartObj.Add('character', Int64(ARange.StartPos.Character));
+  Result.Add('start', StartObj);
+
+  EndObj := TJSONObject.Create();
+  EndObj.Add('line', Int64(ARange.EndPos.Line));
+  EndObj.Add('character', Int64(ARange.EndPos.Character));
+  Result.Add('end', EndObj);
+end;
 
 { TClientCapabilities }
 
@@ -149,48 +168,134 @@ end;
 
 procedure TClientCapabilities.ParseFromInitialize(AParams: TJSONObject);
 var
-  GeneralObj, CapsObj, TextDocObj, GenEncArr, Item: TJSONData;
+  CapsObj, Node, ArrNode, Item: TJSONData;
   I: Int;
-  EncStr: string;
 begin
+  FPositionEncoding := peUtf16;
+  FSupportsPullDiagnostics := False;
+  FSupportsWorkspaceDiagnostics := False;
+  FSupportsPublishDiagnosticsVersion := False;
+  FSupportsSnippets := False;
+  FSupportsMarkdownHover := False;
+  FSupportsHierarchicalDocumentSymbols := False;
+  FSupportsLocationLink := False;
+  FSupportsWorkDoneProgress := False;
+  FSupportsVersionedDocumentChanges := False;
+  FSupportsResourceOperations := False;
+  FSupportsDynamicFileWatchers := False;
+  FSupportsCompletionResolve := False;
+  FSupportsCodeActionResolve := False;
+  FSemanticTokenTypes.Clear();
+  FSemanticTokenModifiers.Clear();
+
   if AParams = nil then
     Exit;
-    
+
   CapsObj := AParams.FindPath('capabilities');
-  if (CapsObj <> nil) and (CapsObj is TJSONObject) then
+  if (CapsObj = nil) or (CapsObj.JSONType <> jtObject) then
+    Exit;
+
+  { general.positionEncodings: negotiate utf-8 if client advertises it, else default utf-16 }
+  ArrNode := CapsObj.FindPath('general.positionEncodings');
+  if (ArrNode <> nil) and (ArrNode.JSONType = jtArray) then
   begin
-    { positionEncodings in general }
-    GeneralObj := CapsObj.FindPath('general');
-    if (GeneralObj <> nil) and (GeneralObj is TJSONObject) then
+    for I := 0 to TJSONArray(ArrNode).Count - 1 do
     begin
-      GenEncArr := GeneralObj.FindPath('positionEncodings');
-      if (GenEncArr <> nil) and (GenEncArr is TJSONArray) then
+      Item := TJSONArray(ArrNode).Items[I];
+      if (Item <> nil) and (Item.JSONType = jtString) and (Item.AsString = 'utf-8') then
       begin
-        for I := 0 to TJSONArray(GenEncArr).Count - 1 do
-        begin
-          Item := TJSONArray(GenEncArr).Items[I];
-          if Item is TJSONString then
-          begin
-            EncStr := TJSONString(Item).AsString;
-            if EncStr = 'utf-8' then
-            begin
-              FPositionEncoding := peUtf8;
-              Break;
-            end;
-          end;
-        end;
+        FPositionEncoding := peUtf8;
+        Break;
       end;
     end;
+  end;
 
-    TextDocObj := CapsObj.FindPath('textDocument');
-    if (TextDocObj <> nil) and (TextDocObj is TJSONObject) then
+  { textDocument capabilities }
+  Node := CapsObj.FindPath('textDocument.diagnostic');
+  if (Node <> nil) and (Node.JSONType = jtObject) then
+    FSupportsPullDiagnostics := True;
+
+  Node := CapsObj.FindPath('textDocument.publishDiagnostics.versionSupport');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsPublishDiagnosticsVersion := Node.AsBoolean;
+
+  Node := CapsObj.FindPath('textDocument.completion.completionItem.snippetSupport');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsSnippets := Node.AsBoolean;
+
+  Node := CapsObj.FindPath('textDocument.completion.completionItem.resolveSupport');
+  if (Node <> nil) and (Node.JSONType = jtObject) then
+    FSupportsCompletionResolve := True;
+
+  ArrNode := CapsObj.FindPath('textDocument.hover.contentFormat');
+  if (ArrNode <> nil) and (ArrNode.JSONType = jtArray) then
+  begin
+    for I := 0 to TJSONArray(ArrNode).Count - 1 do
     begin
-      if TextDocObj.FindPath('diagnostic') <> nil then
-        FSupportsPullDiagnostics := True;
-      if TextDocObj.FindPath('synchronization.didSave') <> nil then
-        { sync save };
+      Item := TJSONArray(ArrNode).Items[I];
+      if (Item <> nil) and (Item.JSONType = jtString) and (Item.AsString = 'markdown') then
+      begin
+        FSupportsMarkdownHover := True;
+        Break;
+      end;
     end;
   end;
+
+  Node := CapsObj.FindPath('textDocument.documentSymbol.hierarchicalDocumentSymbolSupport');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsHierarchicalDocumentSymbols := Node.AsBoolean;
+
+  Node := CapsObj.FindPath('textDocument.definition.linkSupport');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsLocationLink := Node.AsBoolean;
+
+  Node := CapsObj.FindPath('textDocument.codeAction.resolveSupport');
+  if (Node <> nil) and (Node.JSONType = jtObject) then
+    FSupportsCodeActionResolve := True;
+
+  ArrNode := CapsObj.FindPath('textDocument.semanticTokens.tokenTypes');
+  if (ArrNode <> nil) and (ArrNode.JSONType = jtArray) then
+  begin
+    for I := 0 to TJSONArray(ArrNode).Count - 1 do
+    begin
+      Item := TJSONArray(ArrNode).Items[I];
+      if (Item <> nil) and (Item.JSONType = jtString) then
+        FSemanticTokenTypes.Add(Item.AsString);
+    end;
+  end;
+
+  ArrNode := CapsObj.FindPath('textDocument.semanticTokens.tokenModifiers');
+  if (ArrNode <> nil) and (ArrNode.JSONType = jtArray) then
+  begin
+    for I := 0 to TJSONArray(ArrNode).Count - 1 do
+    begin
+      Item := TJSONArray(ArrNode).Items[I];
+      if (Item <> nil) and (Item.JSONType = jtString) then
+        FSemanticTokenModifiers.Add(Item.AsString);
+    end;
+  end;
+
+  { window capabilities }
+  Node := CapsObj.FindPath('window.workDoneProgress');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsWorkDoneProgress := Node.AsBoolean;
+
+  { workspace capabilities }
+  Node := CapsObj.FindPath('workspace.diagnostics');
+  if (Node <> nil) and (Node.JSONType = jtObject) then
+    FSupportsWorkspaceDiagnostics := True;
+
+  Node := CapsObj.FindPath('workspace.workspaceEdit.documentChanges');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsVersionedDocumentChanges := Node.AsBoolean;
+
+  ArrNode := CapsObj.FindPath('workspace.workspaceEdit.resourceOperations');
+  if (ArrNode <> nil) and (ArrNode.JSONType = jtArray) and (TJSONArray(ArrNode).Count > 0) then
+    FSupportsResourceOperations := True;
+
+  Node := CapsObj.FindPath('workspace.didChangeWatchedFiles.dynamicRegistration');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsDynamicFileWatchers := Node.AsBoolean;
 end;
 
 { TLspServer }
@@ -228,7 +333,7 @@ procedure TLspServer.RegisterActiveRequest(const AIdKey: string; AToken: TCancel
 begin
   FActiveRequestsLock.Enter();
   try
-    FActiveRequests.AddOrSetValue(AIdKey, AToken);
+    FActiveRequests.SetItem(AIdKey, AToken);
   finally
     FActiveRequestsLock.Leave();
   end;
@@ -246,59 +351,75 @@ end;
 
 function TLspServer.HandleInitialize(const AId: TJsonRpcId; AParams: TJSONData): string;
 var
-  RootUriNode, RootPathNode, FoldersNode, Item: TJSONData;
+  RootUriNode, RootPathNode, FoldersNode, Item, UriNode: TJSONData;
+  FolderUri: string;
   I: Int;
-  RespObj: TJSONObject;
-  CapsObj: TJSONObject;
-  ServerInfoObj: TJSONObject;
-  TextDocSyncObj: TJSONObject;
+  RespObj, CapsObj, ServerInfoObj, TextDocSyncObj, WorkspaceObj, WsFoldersObj: TJSONObject;
 begin
   if FState <> ssUninitialized then
     Exit(BuildErrorJson(AId, LSP_ERR_INVALID_REQUEST, 'Server already initialized'));
 
-  if AParams is TJSONObject then
+  if (AParams <> nil) and (AParams.JSONType = jtObject) then
   begin
     FClientCaps.ParseFromInitialize(TJSONObject(AParams));
-    
-    RootUriNode := TJSONObject(AParams).FindPath('rootUri');
-    if RootUriNode is TJSONString then
-      FRootUri := TJSONString(RootUriNode).AsString;
-      
+
+    RootUriNode := AParams.FindPath('rootUri');
+    if (RootUriNode <> nil) and (RootUriNode.JSONType = jtString) then
+      FRootUri := RootUriNode.AsString;
+
     if FRootUri = '' then
     begin
-      RootPathNode := TJSONObject(AParams).FindPath('rootPath');
-      if RootPathNode is TJSONString then
-        FRootUri := FilePathToUri(TJSONString(RootPathNode).AsString);
+      RootPathNode := AParams.FindPath('rootPath');
+      if (RootPathNode <> nil) and (RootPathNode.JSONType = jtString) and (RootPathNode.AsString <> '') then
+        FRootUri := FilePathToUri(RootPathNode.AsString);
     end;
 
-    FoldersNode := TJSONObject(AParams).FindPath('workspaceFolders');
-    if FoldersNode is TJSONArray then
+    FoldersNode := AParams.FindPath('workspaceFolders');
+    if (FoldersNode <> nil) and (FoldersNode.JSONType = jtArray) then
     begin
       for I := 0 to TJSONArray(FoldersNode).Count - 1 do
       begin
         Item := TJSONArray(FoldersNode).Items[I];
-        if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
-          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
+        if (Item <> nil) and (Item.JSONType = jtObject) then
+        begin
+          UriNode := Item.FindPath('uri');
+          if (UriNode <> nil) and (UriNode.JSONType = jtString) then
+          begin
+            FolderUri := UriNode.AsString;
+            if (FolderUri <> '') and (FWorkspaceFolders.IndexOf(FolderUri) < 0) then
+              FWorkspaceFolders.Add(FolderUri);
+          end;
+        end;
       end;
     end;
   end;
 
+  FState := ssInitialized;
+
   RespObj := TJSONObject.Create();
   try
     CapsObj := TJSONObject.Create();
-    
+
     { positionEncoding }
     if FClientCaps.PositionEncoding = peUtf8 then
-      CapsObj.Add('positionEncoding', TJSONString.Create('utf-8'))
+      CapsObj.Add('positionEncoding', 'utf-8')
     else
-      CapsObj.Add('positionEncoding', TJSONString.Create('utf-16'));
+      CapsObj.Add('positionEncoding', 'utf-16');
 
     { textDocumentSync: incremental (2) + openClose + save }
     TextDocSyncObj := TJSONObject.Create();
-    TextDocSyncObj.Add('openClose', TJSONBoolean.Create(True));
+    TextDocSyncObj.Add('openClose', True);
     TextDocSyncObj.Add('change', Int64(2)); { 2 = Incremental }
-    TextDocSyncObj.Add('save', TJSONBoolean.Create(True));
+    TextDocSyncObj.Add('save', True);
     CapsObj.Add('textDocumentSync', TextDocSyncObj);
+
+    { workspace folders capability }
+    WsFoldersObj := TJSONObject.Create();
+    WsFoldersObj.Add('supported', True);
+    WsFoldersObj.Add('changeNotifications', True);
+    WorkspaceObj := TJSONObject.Create();
+    WorkspaceObj.Add('workspaceFolders', WsFoldersObj);
+    CapsObj.Add('workspace', WorkspaceObj);
 
     if FHandler <> nil then
       FHandler.PopulateServerCapabilities(FClientCaps, CapsObj);
@@ -306,103 +427,107 @@ begin
     RespObj.Add('capabilities', CapsObj);
 
     ServerInfoObj := TJSONObject.Create();
-    ServerInfoObj.Add('name', TJSONString.Create('blaise-lsp'));
-    ServerInfoObj.Add('version', TJSONString.Create('0.1.0-SNAPSHOT'));
+    ServerInfoObj.Add('name', 'blaise-lsp');
+    ServerInfoObj.Add('version', '0.1.0-SNAPSHOT');
     RespObj.Add('serverInfo', ServerInfoObj);
 
     Result := BuildResponseJson(AId, RespObj);
-  except
+  finally
     RespObj.Free();
-    raise;
   end;
 end;
 
-function TLspServer.HandleInitialized(AParams: TJSONData): string;
+procedure TLspServer.HandleInitialized(AParams: TJSONData);
 begin
   if FState = ssUninitialized then
     FState := ssInitialized;
-  Result := '';
 end;
 
 function TLspServer.HandleShutdown(const AId: TJsonRpcId): string;
 begin
-  if FState = ssExited then
-    Exit(BuildErrorJson(AId, LSP_ERR_INVALID_REQUEST, 'Server already exited'));
-    
+  if (FState = ssShutdown) or (FState = ssExited) then
+    Exit(BuildErrorJson(AId, LSP_ERR_INVALID_REQUEST, 'Server already shut down'));
+
   FState := ssShutdown;
   Result := BuildResponseJson(AId, nil); { JSON null }
 end;
 
-function TLspServer.HandleExit: string;
+procedure TLspServer.HandleExit;
 begin
   if FState = ssShutdown then
     FExitCode := 0
   else
     FExitCode := 1;
-    
+
   FState := ssExited;
-  Result := '';
 end;
 
-function TLspServer.HandleCancelRequest(AParams: TJSONData): string;
+procedure TLspServer.HandleCancelRequest(AParams: TJSONData);
 var
   IdNode: TJSONData;
+  CancelId: TJsonRpcId;
   IdKey: string;
   Token: TCancelToken;
 begin
-  if (AParams is TJSONObject) then
-  begin
-    IdNode := TJSONObject(AParams).FindPath('id');
-    if IdNode is TJSONNumber then
-      IdKey := IntToStr(TJSONNumber(IdNode).AsInt64)
-    else if IdNode is TJSONString then
-      IdKey := TJSONString(IdNode).AsString;
+  if (AParams = nil) or (AParams.JSONType <> jtObject) then
+    Exit;
 
-    if IdKey <> '' then
-    begin
-      FActiveRequestsLock.Enter();
-      try
-        if FActiveRequests.TryGetValue(IdKey, Token) then
-          Token.Cancel();
-      finally
-        FActiveRequestsLock.Leave();
-      end;
+  IdNode := AParams.FindPath('id');
+  if IdNode = nil then
+    Exit;
+
+  if IdNode.JSONType = jtNumber then
+    CancelId := MakeIntId(IdNode.AsInt64)
+  else if IdNode.JSONType = jtString then
+    CancelId := MakeStringId(IdNode.AsString)
+  else
+    Exit;
+
+  IdKey := JsonRpcIdKey(CancelId);
+  if IdKey <> '' then
+  begin
+    FActiveRequestsLock.Enter();
+    try
+      if FActiveRequests.TryGetValue(IdKey, Token) then
+        Token.Cancel();
+    finally
+      FActiveRequestsLock.Leave();
     end;
   end;
-  Result := '';
 end;
 
-function TLspServer.HandleDidOpen(AParams: TJSONData): string;
+procedure TLspServer.HandleDidOpen(AParams: TJSONData);
 var
-  TextDoc: TJSONData;
-  UriNode, LangNode, VersionNode, TextNode: TJSONData;
+  TextDoc, UriNode, LangNode, VersionNode, TextNode: TJSONData;
   Uri, LangId, Text: string;
   Version: Int64;
   FileId: TFileId;
 begin
-  Result := '';
-  if not (AParams is TJSONObject) then
-    Exit;
-    
-  TextDoc := TJSONObject(AParams).FindPath('textDocument');
-  if not (TextDoc is TJSONObject) then
+  if (AParams = nil) or (AParams.JSONType <> jtObject) then
     Exit;
 
-  UriNode := TJSONObject(TextDoc).FindPath('uri');
-  LangNode := TJSONObject(TextDoc).FindPath('languageId');
-  VersionNode := TJSONObject(TextDoc).FindPath('version');
-  TextNode := TJSONObject(TextDoc).FindPath('text');
+  TextDoc := AParams.FindPath('textDocument');
+  if (TextDoc = nil) or (TextDoc.JSONType <> jtObject) then
+    Exit;
 
-  if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).AsString;
-  if LangNode is TJSONString then
-    LangId := TJSONString(LangNode).AsString;
-  if VersionNode is TJSONNumber then
-    Version := TJSONNumber(VersionNode).AsInt64
-  else
-    Version := 0;
-  if TextNode is TJSONString then
-    Text := TJSONString(TextNode).AsString;
+  Uri := '';
+  LangId := '';
+  Version := 0;
+  Text := '';
+
+  UriNode := TextDoc.FindPath('uri');
+  LangNode := TextDoc.FindPath('languageId');
+  VersionNode := TextDoc.FindPath('version');
+  TextNode := TextDoc.FindPath('text');
+
+  if (UriNode <> nil) and (UriNode.JSONType = jtString) then
+    Uri := UriNode.AsString;
+  if (LangNode <> nil) and (LangNode.JSONType = jtString) then
+    LangId := LangNode.AsString;
+  if (VersionNode <> nil) and (VersionNode.JSONType = jtNumber) then
+    Version := VersionNode.AsInt64;
+  if (TextNode <> nil) and (TextNode.JSONType = jtString) then
+    Text := TextNode.AsString;
 
   if Uri <> '' then
   begin
@@ -412,113 +537,142 @@ begin
   end;
 end;
 
-function TLspServer.HandleDidChange(AParams: TJSONData): string;
+procedure TLspServer.HandleDidChange(AParams: TJSONData);
 var
   TextDoc, ContentChanges: TJSONData;
-  UriNode, VersionNode, Item, RangeNode, StartNode, EndNode, NewTextNode: TJSONData;
+  UriNode, VersionNode, Item, RangeNode, StartNode, EndNode, NewTextNode, LineNode, CharNode: TJSONData;
   Uri, Err: string;
   Version: Int64;
   Edits: array of TTextContentChange;
   I, Count: Int;
   FileId: TFileId;
 begin
-  Result := '';
-  if not (AParams is TJSONObject) then
+  if (AParams = nil) or (AParams.JSONType <> jtObject) then
     Exit;
 
-  TextDoc := TJSONObject(AParams).FindPath('textDocument');
-  ContentChanges := TJSONObject(AParams).FindPath('contentChanges');
+  TextDoc := AParams.FindPath('textDocument');
+  ContentChanges := AParams.FindPath('contentChanges');
 
-  if not (TextDoc is TJSONObject) then
+  if (TextDoc = nil) or (TextDoc.JSONType <> jtObject) then
+    Exit;
+  if (ContentChanges = nil) or (ContentChanges.JSONType <> jtArray) then
     Exit;
 
-  UriNode := TJSONObject(TextDoc).FindPath('uri');
-  VersionNode := TJSONObject(TextDoc).FindPath('version');
+  Uri := '';
+  Version := 0;
 
-  if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).AsString;
-  if VersionNode is TJSONNumber then
-    Version := TJSONNumber(VersionNode).AsInt64
-  else
-    Version := 0;
+  UriNode := TextDoc.FindPath('uri');
+  VersionNode := TextDoc.FindPath('version');
 
-  if (ContentChanges is TJSONArray) and (Uri <> '') then
+  if (UriNode <> nil) and (UriNode.JSONType = jtString) then
+    Uri := UriNode.AsString;
+  if (VersionNode <> nil) and (VersionNode.JSONType = jtNumber) then
+    Version := VersionNode.AsInt64;
+
+  if Uri = '' then
+    Exit;
+
+  Count := TJSONArray(ContentChanges).Count;
+  SetLength(Edits, Count);
+  for I := 0 to Count - 1 do
   begin
-    Count := TJSONArray(ContentChanges).Count;
-    SetLength(Edits, Count);
-    for I := 0 to Count - 1 do
+    Edits[I].HasRange := False;
+    Edits[I].Range.StartPos.Line := 0;
+    Edits[I].Range.StartPos.Character := 0;
+    Edits[I].Range.EndPos.Line := 0;
+    Edits[I].Range.EndPos.Character := 0;
+    Edits[I].NewText := '';
+
+    Item := TJSONArray(ContentChanges).Items[I];
+    if (Item <> nil) and (Item.JSONType = jtObject) then
     begin
-      Item := TJSONArray(ContentChanges).Items[I];
-      if Item is TJSONObject then
+      RangeNode := Item.FindPath('range');
+      NewTextNode := Item.FindPath('text');
+
+      if (NewTextNode <> nil) and (NewTextNode.JSONType = jtString) then
+        Edits[I].NewText := NewTextNode.AsString;
+
+      if (RangeNode <> nil) and (RangeNode.JSONType = jtObject) then
       begin
-        RangeNode := TJSONObject(Item).FindPath('range');
-        NewTextNode := TJSONObject(Item).FindPath('text');
-        
-        if NewTextNode is TJSONString then
-          Edits[I].NewText := TJSONString(NewTextNode).AsString
-        else
-          Edits[I].NewText := '';
+        Edits[I].HasRange := True;
+        StartNode := RangeNode.FindPath('start');
+        EndNode := RangeNode.FindPath('end');
 
-        if RangeNode is TJSONObject then
+        if (StartNode <> nil) and (StartNode.JSONType = jtObject) then
         begin
-          Edits[I].HasRange := True;
-          { Parse range }
-          StartNode := TJSONObject(RangeNode).FindPath('start');
-          EndNode := TJSONObject(RangeNode).FindPath('end');
-          
-          if StartNode is TJSONObject then
-          begin
-            if TJSONObject(StartNode).FindPath('line') is TJSONNumber then
-              Edits[I].Range.StartPos.Line := TJSONNumber(TJSONObject(StartNode).FindPath('line')).AsInt64;
-            if TJSONObject(StartNode).FindPath('character') is TJSONNumber then
-              Edits[I].Range.StartPos.Character := TJSONNumber(TJSONObject(StartNode).FindPath('character')).AsInt64;
-          end;
-
-          if EndNode is TJSONObject then
-          begin
-            if TJSONObject(EndNode).FindPath('line') is TJSONNumber then
-              Edits[I].Range.EndPos.Line := TJSONNumber(TJSONObject(EndNode).FindPath('line')).AsInt64;
-            if TJSONObject(EndNode).FindPath('character') is TJSONNumber then
-              Edits[I].Range.EndPos.Character := TJSONNumber(TJSONObject(EndNode).FindPath('character')).AsInt64;
-          end;
+          LineNode := StartNode.FindPath('line');
+          CharNode := StartNode.FindPath('character');
+          if (LineNode <> nil) and (LineNode.JSONType = jtNumber) then
+            Edits[I].Range.StartPos.Line := Int(LineNode.AsInt64)
+          else
+            Edits[I].Range.StartPos.Line := -1;
+          if (CharNode <> nil) and (CharNode.JSONType = jtNumber) then
+            Edits[I].Range.StartPos.Character := Int(CharNode.AsInt64)
+          else
+            Edits[I].Range.StartPos.Character := -1;
         end
         else
-          Edits[I].HasRange := False;
+        begin
+          Edits[I].Range.StartPos.Line := -1;
+          Edits[I].Range.StartPos.Character := -1;
+        end;
+
+        if (EndNode <> nil) and (EndNode.JSONType = jtObject) then
+        begin
+          LineNode := EndNode.FindPath('line');
+          CharNode := EndNode.FindPath('character');
+          if (LineNode <> nil) and (LineNode.JSONType = jtNumber) then
+            Edits[I].Range.EndPos.Line := Int(LineNode.AsInt64)
+          else
+            Edits[I].Range.EndPos.Line := -1;
+          if (CharNode <> nil) and (CharNode.JSONType = jtNumber) then
+            Edits[I].Range.EndPos.Character := Int(CharNode.AsInt64)
+          else
+            Edits[I].Range.EndPos.Character := -1;
+        end
+        else
+        begin
+          Edits[I].Range.EndPos.Line := -1;
+          Edits[I].Range.EndPos.Character := -1;
+        end;
       end;
     end;
+  end;
 
-    if FDocuments.DidChange(Uri, Version, Edits, FClientCaps.PositionEncoding, Err) then
-    begin
-      FileId := FDocuments.FindByUri(Uri);
-      if (FHandler <> nil) and (FileId > 0) then
-        FHandler.OnDocumentChanged(FileId, Self);
-    end
-    else
-    begin
-      WriteLn(StdErr, 'LSP document sync error for ' + Uri + ': ' + Err);
-    end;
+  if FDocuments.DidChange(Uri, Version, Edits, FClientCaps.PositionEncoding, Err) then
+  begin
+    FileId := FDocuments.FindByUri(Uri);
+    if (FHandler <> nil) and (FileId > 0) then
+      FHandler.OnDocumentChanged(FileId, Self);
+  end
+  else
+  begin
+    WriteLn(StdErr, 'LSP document sync error for ' + Uri + ': ' + Err);
   end;
 end;
 
-function TLspServer.HandleDidSave(AParams: TJSONData): string;
+procedure TLspServer.HandleDidSave(AParams: TJSONData);
 var
   TextDoc, UriNode, TextNode: TJSONData;
   Uri, Text: string;
   HasText: Boolean;
 begin
-  Result := '';
-  if not (AParams is TJSONObject) then
+  if (AParams = nil) or (AParams.JSONType <> jtObject) then
     Exit;
-  TextDoc := TJSONObject(AParams).FindPath('textDocument');
-  if not (TextDoc is TJSONObject) then
+
+  TextDoc := AParams.FindPath('textDocument');
+  if (TextDoc = nil) or (TextDoc.JSONType <> jtObject) then
     Exit;
-  UriNode := TJSONObject(TextDoc).FindPath('uri');
-  TextNode := TJSONObject(TextDoc).FindPath('text');
-  if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).AsString;
-  HasText := (TextNode is TJSONString);
+
+  Uri := '';
+  UriNode := TextDoc.FindPath('uri');
+  if (UriNode <> nil) and (UriNode.JSONType = jtString) then
+    Uri := UriNode.AsString;
+
+  TextNode := AParams.FindPath('text');
+  HasText := (TextNode <> nil) and (TextNode.JSONType = jtString);
   if HasText then
-    Text := TJSONString(TextNode).AsString
+    Text := TextNode.AsString
   else
     Text := '';
 
@@ -526,21 +680,23 @@ begin
     FDocuments.DidSave(Uri, HasText, Text);
 end;
 
-function TLspServer.HandleDidClose(AParams: TJSONData): string;
+procedure TLspServer.HandleDidClose(AParams: TJSONData);
 var
   TextDoc, UriNode: TJSONData;
   Uri: string;
   FileId: TFileId;
 begin
-  Result := '';
-  if not (AParams is TJSONObject) then
+  if (AParams = nil) or (AParams.JSONType <> jtObject) then
     Exit;
-  TextDoc := TJSONObject(AParams).FindPath('textDocument');
-  if not (TextDoc is TJSONObject) then
+
+  TextDoc := AParams.FindPath('textDocument');
+  if (TextDoc = nil) or (TextDoc.JSONType <> jtObject) then
     Exit;
-  UriNode := TJSONObject(TextDoc).FindPath('uri');
-  if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).AsString;
+
+  Uri := '';
+  UriNode := TextDoc.FindPath('uri');
+  if (UriNode <> nil) and (UriNode.JSONType = jtString) then
+    Uri := UriNode.AsString;
 
   if Uri <> '' then
   begin
@@ -550,46 +706,66 @@ begin
   end;
 end;
 
-function TLspServer.HandleWorkspaceFolders(AParams: TJSONData): string;
+procedure TLspServer.HandleWorkspaceFolders(AParams: TJSONData);
 var
-  EventNode, AddedNode, RemovedNode, Item: TJSONData;
-  I: Int;
+  EventNode, AddedNode, RemovedNode, Item, UriNode: TJSONData;
+  FolderUri: string;
+  I, Idx: Int;
   AddedList, RemovedList: TStringList;
 begin
-  Result := '';
-  if not (AParams is TJSONObject) then
+  if (AParams = nil) or (AParams.JSONType <> jtObject) then
     Exit;
-  EventNode := TJSONObject(AParams).FindPath('event');
-  if not (EventNode is TJSONObject) then
+
+  EventNode := AParams.FindPath('event');
+  if (EventNode = nil) or (EventNode.JSONType <> jtObject) then
     Exit;
 
   AddedList := TStringList.Create();
   RemovedList := TStringList.Create();
   try
-    AddedNode := TJSONObject(EventNode).FindPath('added');
-    if AddedNode is TJSONArray then
+    AddedNode := EventNode.FindPath('added');
+    if (AddedNode <> nil) and (AddedNode.JSONType = jtArray) then
     begin
       for I := 0 to TJSONArray(AddedNode).Count - 1 do
       begin
         Item := TJSONArray(AddedNode).Items[I];
-        if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
+        if (Item <> nil) and (Item.JSONType = jtObject) then
         begin
-          AddedList.Add(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
-          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
+          UriNode := Item.FindPath('uri');
+          if (UriNode <> nil) and (UriNode.JSONType = jtString) then
+          begin
+            FolderUri := UriNode.AsString;
+            if FolderUri <> '' then
+            begin
+              AddedList.Add(FolderUri);
+              if FWorkspaceFolders.IndexOf(FolderUri) < 0 then
+                FWorkspaceFolders.Add(FolderUri);
+            end;
+          end;
         end;
       end;
     end;
 
-    RemovedNode := TJSONObject(EventNode).FindPath('removed');
-    if RemovedNode is TJSONArray then
+    RemovedNode := EventNode.FindPath('removed');
+    if (RemovedNode <> nil) and (RemovedNode.JSONType = jtArray) then
     begin
       for I := 0 to TJSONArray(RemovedNode).Count - 1 do
       begin
         Item := TJSONArray(RemovedNode).Items[I];
-        if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
+        if (Item <> nil) and (Item.JSONType = jtObject) then
         begin
-          RemovedList.Add(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
-          FWorkspaceFolders.Remove(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
+          UriNode := Item.FindPath('uri');
+          if (UriNode <> nil) and (UriNode.JSONType = jtString) then
+          begin
+            FolderUri := UriNode.AsString;
+            if FolderUri <> '' then
+            begin
+              RemovedList.Add(FolderUri);
+              Idx := FWorkspaceFolders.IndexOf(FolderUri);
+              if Idx >= 0 then
+                FWorkspaceFolders.Delete(Idx);
+            end;
+          end;
         end;
       end;
     end;
@@ -602,10 +778,47 @@ begin
   end;
 end;
 
-function TLspServer.HandleDidChangeWatchedFiles(AParams: TJSONData): string;
+procedure TLspServer.HandleDidChangeConfiguration(AParams: TJSONData);
 begin
-  Result := '';
-  { Handled if needed }
+  { Configuration updates are accepted without error; settings handling hooks in here. }
+end;
+
+procedure TLspServer.HandleDidChangeWatchedFiles(AParams: TJSONData);
+var
+  ChangesNode, Item, UriNode, TypeNode: TJSONData;
+  I: Int;
+  ChangeUri, FilePath: string;
+  ChangeType: Int64;
+begin
+  if (AParams = nil) or (AParams.JSONType <> jtObject) then
+    Exit;
+
+  ChangesNode := AParams.FindPath('changes');
+  if (ChangesNode = nil) or (ChangesNode.JSONType <> jtArray) then
+    Exit;
+
+  for I := 0 to TJSONArray(ChangesNode).Count - 1 do
+  begin
+    Item := TJSONArray(ChangesNode).Items[I];
+    if (Item <> nil) and (Item.JSONType = jtObject) then
+    begin
+      UriNode := Item.FindPath('uri');
+      TypeNode := Item.FindPath('type');
+      if (UriNode <> nil) and (UriNode.JSONType = jtString) and
+         (TypeNode <> nil) and (TypeNode.JSONType = jtNumber) then
+      begin
+        ChangeUri := UriNode.AsString;
+        ChangeType := TypeNode.AsInt64;
+        if UriToFilePath(ChangeUri, FilePath) then
+        begin
+          if (ChangeType = 1) or (ChangeType = 2) then
+            FDocuments.OnDiskChanged(FilePath)
+          else if ChangeType = 3 then
+            FDocuments.OnDiskDeleted(FilePath);
+        end;
+      end;
+    end;
+  end;
 end;
 
 function TLspServer.ProcessSingleMessage(const ABody: string): Boolean;
@@ -620,8 +833,11 @@ var
   HandlerResult: TJSONData;
   HandlerErrCode: Int32;
   HandlerErrMsg: string;
-  FileId: TFileId;
+  Handled: Boolean;
 begin
+  if FState = ssExited then
+    Exit(False);
+
   Result := True;
   if not ParseJsonRpcMessage(ABody, Msg, ErrCode, ErrMsg) then
   begin
@@ -631,28 +847,22 @@ begin
   end;
 
   try
-    { Handle lifecycle enforcement }
-    if FState = ssExited then
-    begin
-      Exit(False);
-    end;
-
     if Msg.Kind = jrkRequest then
     begin
       Method := Msg.Method;
       IdKey := JsonRpcIdKey(Msg.Id);
 
-      { Check initialization state }
-      if (Method <> 'initialize') and (Method <> 'exit') and (FState = ssUninitialized) then
+      { Lifecycle enforcement for requests }
+      if (FState = ssUninitialized) and (Method <> 'initialize') then
       begin
         RespBody := BuildErrorJson(Msg.Id, LSP_ERR_SERVER_NOT_INITIALIZED, 'Server not initialized');
         FWriter.WriteFrame(RespBody);
         Exit(True);
       end;
 
-      if (FState = ssShutdown) and (Method <> 'exit') then
+      if FState = ssShutdown then
       begin
-        RespBody := BuildErrorJson(Msg.Id, LSP_ERR_INVALID_REQUEST, 'Server is shutdown');
+        RespBody := BuildErrorJson(Msg.Id, LSP_ERR_INVALID_REQUEST, 'Server is shut down');
         FWriter.WriteFrame(RespBody);
         Exit(True);
       end;
@@ -671,30 +881,29 @@ begin
           RespBody := HandleShutdown(Msg.Id);
           FWriter.WriteFrame(RespBody);
         end
+        else if FHandler <> nil then
+        begin
+          HandlerResult := nil;
+          HandlerErrCode := LSP_ERR_METHOD_NOT_FOUND;
+          HandlerErrMsg := 'Method not found: ' + Method;
+          Handled := FHandler.HandleRequest(Method, Msg.Params, CancelToken, HandlerResult, HandlerErrCode, HandlerErrMsg);
+          try
+            if CancelToken.IsCancelled() then
+              RespBody := BuildErrorJson(Msg.Id, LSP_ERR_REQUEST_CANCELLED, 'Request cancelled')
+            else if Handled then
+              RespBody := BuildResponseJson(Msg.Id, HandlerResult)
+            else
+              RespBody := BuildErrorJson(Msg.Id, HandlerErrCode, HandlerErrMsg);
+            FWriter.WriteFrame(RespBody);
+          finally
+            if HandlerResult <> nil then
+              HandlerResult.Free();
+          end;
+        end
         else
         begin
-          { Delegate to handler or custom request }
-          if FHandler <> nil then
-          begin
-            if FHandler.HandleRequest(Method, Msg.Params, CancelToken, HandlerResult, HandlerErrCode, HandlerErrMsg) then
-            begin
-              if CancelToken.IsCancelled() then
-                RespBody := BuildErrorJson(Msg.Id, LSP_ERR_REQUEST_CANCELLED, 'Request cancelled')
-              else
-                RespBody := BuildResponseJson(Msg.Id, HandlerResult);
-              FWriter.WriteFrame(RespBody);
-            end
-            else
-            begin
-              RespBody := BuildErrorJson(Msg.Id, HandlerErrCode, HandlerErrMsg);
-              FWriter.WriteFrame(RespBody);
-            end;
-          end
-          else
-          begin
-            RespBody := BuildErrorJson(Msg.Id, LSP_ERR_METHOD_NOT_FOUND, 'Method not found: ' + Method);
-            FWriter.WriteFrame(RespBody);
-          end;
+          RespBody := BuildErrorJson(Msg.Id, LSP_ERR_METHOD_NOT_FOUND, 'Method not found: ' + Method);
+          FWriter.WriteFrame(RespBody);
         end;
       finally
         if IdKey <> '' then
@@ -705,21 +914,22 @@ begin
     else if Msg.Kind = jrkNotification then
     begin
       Method := Msg.Method;
-      if (FState = ssUninitialized) and (Method <> 'exit') then
-      begin
-        { Ignore notifications before initialize }
-        Exit(True);
-      end;
 
-      if Method = 'initialized' then
-        HandleInitialized(Msg.Params)
-      else if Method = 'exit' then
+      if Method = 'exit' then
       begin
         HandleExit();
-        Result := False; { Stop loop }
+        Result := False;
       end
       else if Method = '$/cancelRequest' then
-        HandleCancelRequest(Msg.Params)
+      begin
+        HandleCancelRequest(Msg.Params);
+      end
+      else if (FState = ssUninitialized) or (FState = ssShutdown) then
+      begin
+        { LSP 3.17: ignore notifications before initialize or after shutdown }
+      end
+      else if Method = 'initialized' then
+        HandleInitialized(Msg.Params)
       else if Method = 'textDocument/didOpen' then
         HandleDidOpen(Msg.Params)
       else if Method = 'textDocument/didChange' then
@@ -730,18 +940,23 @@ begin
         HandleDidClose(Msg.Params)
       else if Method = 'workspace/didChangeWorkspaceFolders' then
         HandleWorkspaceFolders(Msg.Params)
+      else if Method = 'workspace/didChangeConfiguration' then
+        HandleDidChangeConfiguration(Msg.Params)
       else if Method = 'workspace/didChangeWatchedFiles' then
         HandleDidChangeWatchedFiles(Msg.Params);
+      { Unknown notifications are ignored per JSON-RPC 2.0 / LSP 3.17 }
     end;
   finally
-    { Free parsed JSON data }
-    if Msg.Params <> nil then Msg.Params.Free();
-    if Msg.Result <> nil then Msg.Result.Free();
-    if Msg.ErrorData <> nil then Msg.ErrorData.Free();
+    if Msg.Params <> nil then
+      Msg.Params.Free();
+    if Msg.Result <> nil then
+      Msg.Result.Free();
+    if Msg.ErrorData <> nil then
+      Msg.ErrorData.Free();
   end;
 end;
 
-function TLspServer.Run(): Int32;
+function TLspServer.Run: Int32;
 var
   Status: TLspFrameStatus;
   Body: string;
@@ -771,110 +986,124 @@ end;
 
 procedure TLspServer.PublishDiagnostics(const AUri: string; AVersion: Int64; AHasVersion: Boolean; const ADiags: array of TLspDiagnostic);
 var
-  Doc: TDocumentRecord;
+  Doc, FallbackDoc, RelDoc: TDocumentRecord;
   FileId: TFileId;
-  Index: TLineIndex;
-  DiagsArr: TJSONArray;
-  ParamsObj: TJSONObject;
-  DiagObj: TJSONObject;
-  RangeObj: TJSONObject;
-  StartObj: TJSONObject;
-  EndObj: TJSONObject;
+  Index, ActiveIndex: TLineIndex;
+  ParamsObj, DiagObj, RelObj, LocObj: TJSONObject;
+  DiagsArr, RelatedArr: TJSONArray;
   I, J: Int;
-  Range: TLspRange;
-  RelatedArr: TJSONArray;
-  RelObj: TJSONObject;
-  SourceStr: string;
-  CodeStr: string;
-  NotificationJson: string;
+  Range, RelRange: TLspRange;
+  SeverityVal: Int32;
+  SourceStr, CodeStr, RelUri, NotificationJson: string;
 begin
+  Index := nil;
   FileId := FDocuments.FindByUri(AUri);
-  if FileId <= 0 then
-    Index := nil
-  else
+  if FileId > 0 then
   begin
     Doc := FDocuments.GetDocument(FileId);
     if Doc <> nil then
-      Index := Doc.LineIndex
-    else
-      Index := nil;
+      Index := Doc.LineIndex;
   end;
 
-  DiagsArr := TJSONArray.Create();
+  ParamsObj := TJSONObject.Create();
   try
-    for I := 0 to High(ADiags) do
+    ParamsObj.Add('uri', AUri);
+    if AHasVersion then
+      ParamsObj.Add('version', AVersion);
+
+    DiagsArr := TJSONArray.Create();
+    ParamsObj.Add('diagnostics', DiagsArr);
+
+    if Length(ADiags) > 0 then
     begin
-      DiagObj := TJSONObject.Create();
-      
-      { Convert span to range }
-      if Index <> nil then
-        Range := Index.ByteSpanToRange(ADiags[I].Span, FClientCaps.PositionEncoding)
-      else
+      for I := 0 to Length(ADiags) - 1 do
       begin
-        Range.StartPos.Line := 0;
-        Range.StartPos.Character := 0;
-        Range.EndPos.Line := 0;
-        Range.EndPos.Character := 0;
-      end;
+        DiagObj := TJSONObject.Create();
 
-      RangeObj := TJSONObject.Create();
-      StartObj := TJSONObject.Create();
-      StartObj.Add('line', Int64(Range.StartPos.Line));
-      StartObj.Add('character', Int64(Range.StartPos.Character));
-      RangeObj.Add('start', StartObj);
-
-      EndObj := TJSONObject.Create();
-      EndObj.Add('line', Int64(Range.EndPos.Line));
-      EndObj.Add('character', Int64(Range.EndPos.Character));
-      RangeObj.Add('end', EndObj);
-
-      DiagObj.Add('range', RangeObj);
-      DiagObj.Add('severity', Int64(ADiags[I].Severity));
-
-      CodeStr := ADiags[I].Code;
-      if CodeStr <> '' then
-        DiagObj.Add('code', TJSONString.Create(CodeStr));
-
-      SourceStr := ADiags[I].Source;
-      if SourceStr = '' then
-        SourceStr := 'blaise';
-      DiagObj.Add('source', TJSONString.Create(SourceStr));
-      DiagObj.Add('message', TJSONString.Create(ADiags[I].Message));
-
-      if Length(ADiags[I].Related) > 0 then
-      begin
-        RelatedArr := TJSONArray.Create();
-        for J := 0 to High(ADiags[I].Related) do
+        ActiveIndex := Index;
+        if (ActiveIndex = nil) and (ADiags[I].FileId > 0) then
         begin
-          RelObj := TJSONObject.Create();
-          RelObj.Add('message', TJSONString.Create(ADiags[I].Related[J].Message));
-          RelatedArr.Add(RelObj);
+          FallbackDoc := FDocuments.GetDocument(ADiags[I].FileId);
+          if FallbackDoc <> nil then
+            ActiveIndex := FallbackDoc.LineIndex;
         end;
-        DiagObj.Add('relatedInformation', RelatedArr);
+
+        if ActiveIndex <> nil then
+          Range := ActiveIndex.ByteSpanToRange(ADiags[I].Span, FClientCaps.PositionEncoding)
+        else
+        begin
+          Range.StartPos.Line := 0;
+          Range.StartPos.Character := 0;
+          Range.EndPos.Line := 0;
+          Range.EndPos.Character := 0;
+        end;
+
+        DiagObj.Add('range', BuildRangeJson(Range));
+
+        SeverityVal := ADiags[I].Severity;
+        if SeverityVal <= 0 then
+          SeverityVal := LSP_DIAG_ERROR;
+        DiagObj.Add('severity', Int64(SeverityVal));
+
+        CodeStr := ADiags[I].Code;
+        if CodeStr <> '' then
+          DiagObj.Add('code', CodeStr);
+
+        SourceStr := ADiags[I].Source;
+        if SourceStr = '' then
+          SourceStr := 'blaise';
+        DiagObj.Add('source', SourceStr);
+        DiagObj.Add('message', ADiags[I].Message);
+
+        if Length(ADiags[I].Related) > 0 then
+        begin
+          RelatedArr := TJSONArray.Create();
+          DiagObj.Add('relatedInformation', RelatedArr);
+          for J := 0 to Length(ADiags[I].Related) - 1 do
+          begin
+            RelObj := TJSONObject.Create();
+            RelUri := AUri;
+            RelRange.StartPos.Line := 0;
+            RelRange.StartPos.Character := 0;
+            RelRange.EndPos.Line := 0;
+            RelRange.EndPos.Character := 0;
+
+            RelDoc := nil;
+            if ADiags[I].Related[J].FileId > 0 then
+              RelDoc := FDocuments.GetDocument(ADiags[I].Related[J].FileId);
+
+            if RelDoc <> nil then
+            begin
+              RelUri := RelDoc.Uri;
+              if RelDoc.LineIndex <> nil then
+                RelRange := RelDoc.LineIndex.ByteSpanToRange(ADiags[I].Related[J].Span, FClientCaps.PositionEncoding);
+            end
+            else if ActiveIndex <> nil then
+            begin
+              RelRange := ActiveIndex.ByteSpanToRange(ADiags[I].Related[J].Span, FClientCaps.PositionEncoding);
+            end;
+
+            LocObj := TJSONObject.Create();
+            LocObj.Add('uri', RelUri);
+            LocObj.Add('range', BuildRangeJson(RelRange));
+            RelObj.Add('location', LocObj);
+            RelObj.Add('message', ADiags[I].Related[J].Message);
+            RelatedArr.Add(RelObj);
+          end;
+        end;
+
+        DiagsArr.Add(DiagObj);
       end;
-
-      DiagsArr.Add(DiagObj);
     end;
 
-    ParamsObj := TJSONObject.Create();
-    try
-      ParamsObj.Add('uri', TJSONString.Create(AUri));
-      if AHasVersion then
-        ParamsObj.Add('version', Int64(AVersion));
-      ParamsObj.Add('diagnostics', DiagsArr);
-
-      NotificationJson := BuildNotificationJson('textDocument/publishDiagnostics', ParamsObj);
-      FWriter.WriteFrame(NotificationJson);
-    finally
-      ParamsObj.Free();
-    end;
-  except
-    DiagsArr.Free();
-    raise;
+    NotificationJson := BuildNotificationJson('textDocument/publishDiagnostics', ParamsObj);
+    FWriter.WriteFrame(NotificationJson);
+  finally
+    ParamsObj.Free();
   end;
 end;
 
-procedure TLspServer.RequestDiagnosticRefresh();
+procedure TLspServer.RequestDiagnosticRefresh;
 var
   ReqJson: string;
 begin
