@@ -548,27 +548,16 @@ begin
     Result := False;
 end;
 
-function TAnalysisSnapshot.GetContextForFile(AFileId: TFileId, out AAmbiguous: Boolean): TCompilationContext;
+function TAnalysisSnapshot.GetContextForFile(AFileId: TFileId; out AAmbiguous: Boolean): TCompilationContext;
 var
   Path: string;
-  List: TList<TCompilationContext>;
 begin
   AAmbiguous := False;
   Result := nil;
   Path := GetFilePath(AFileId);
   if (FProjectGraph <> nil) and (Path <> '') then
   begin
-    List := FProjectGraph.FindContextsForFile(Path);
-    try
-      if List.Count > 0 then
-      begin
-        Result := List[0];
-        if List.Count > 1 then
-          AAmbiguous := True;
-      end;
-    finally
-      List.Free();
-    end;
+    Result := FProjectGraph.SelectContextForFile(Path, '', AAmbiguous);
   end;
 end;
 
@@ -814,18 +803,18 @@ begin
   inherited Destroy();
 end;
 
-function TAnalysisHost.BuildSyntaxKey(AFileId: TFileId, ATextRev: Int64, const AConfigHash: string): string;
+function TAnalysisHost.BuildSyntaxKey(AFileId: TFileId; ATextRev: Int64; const AConfigHash: string): string;
 begin
   Result := IntToStr(AFileId) + '_' + IntToStr(ATextRev) + '_' + AConfigHash;
 end;
 
-function TAnalysisHost.BuildSemanticKey(const AContextId: string, AFileId: TFileId): string;
+function TAnalysisHost.BuildSemanticKey(const AContextId: string; AFileId: TFileId): string;
 begin
   Result := AContextId + ':' + IntToStr(AFileId);
 end;
 
-function TAnalysisHost.ApplyDocumentChange(const AUri: string, AVersion: Int64,
-  const AChanges: array of TTextContentChange, AEncoding: TPositionEncoding, out AError: string): Boolean;
+function TAnalysisHost.ApplyDocumentChange(const AUri: string; AVersion: Int64;
+  const AChanges: array of TTextContentChange; AEncoding: TPositionEncoding; out AError: string): Boolean;
 var
   FileId: TFileId;
   Doc: TDocumentRecord;
@@ -934,7 +923,7 @@ begin
   end;
 end;
 
-function TAnalysisHost.ApplyDocumentOpen(const AUri, ALanguageId: string, AVersion: Int64, const AText: string): TFileId;
+function TAnalysisHost.ApplyDocumentOpen(const AUri, ALanguageId: string; AVersion: Int64; const AText: string): TFileId;
 begin
   FLock.Enter();
   try
@@ -956,7 +945,7 @@ begin
   end;
 end;
 
-function TAnalysisHost.ApplyDocumentSave(const AUri: string, AHasText: Boolean, const AText: string): Boolean;
+function TAnalysisHost.ApplyDocumentSave(const AUri: string; AHasText: Boolean; const AText: string): Boolean;
 begin
   FLock.Enter();
   try
