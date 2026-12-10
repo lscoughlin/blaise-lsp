@@ -108,6 +108,10 @@ type
     procedure OnDiskDeleted(const APath: string);
 
     function GetEffectiveText(AFileId: TFileId; out AText: string): Boolean;
+    { Copies FilePath -> Text for every open document into AOverlays.
+      Lets a (re-)analysis resolve imports from open buffers instead of
+      stale disk content; closed files keep resolving from disk. }
+    procedure CollectOpenOverlays(AOverlays: TDictionary<string, string>);
   end;
 
 { URI & Path Canonicalization helpers }
@@ -1067,6 +1071,24 @@ begin
 
   AText := Doc.Text;
   Result := True;
+end;
+
+procedure TDocumentStore.CollectOpenOverlays(
+  AOverlays: TDictionary<string, string>);
+var
+  Docs: TList<TDocumentRecord>;
+  Doc: TDocumentRecord;
+begin
+  if AOverlays = nil then
+    Exit;
+  Docs := FFiles.Values();
+  try
+    for Doc in Docs do
+      if (Doc <> nil) and Doc.IsOpen and (Doc.FilePath <> '') then
+        AOverlays[Doc.FilePath] := Doc.Text;
+  finally
+    Docs.Free();
+  end;
 end;
 
 end.

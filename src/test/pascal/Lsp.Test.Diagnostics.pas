@@ -6,7 +6,9 @@
   import changes its caller's diagnostic with a context-aware result id,
   identical content/context pulls report unchanged, a dependency edit
   refreshes, push mode sends versioned notifications plus an empty array
-  after correction, and cascades from recovery nodes are suppressed.
+  after correction, and cascades from recovery nodes are suppressed. The
+  g4u regression test below replays the breaking-import scenario through
+  the real compiler frontend with no mocks.
   The H4 race fixtures (pinned snapshot isolation, cancellation,
   superseded revisions) ride along in every pull test.
 }
@@ -19,7 +21,7 @@ uses
   blaise.testing,
   Json.Types, Json.Parser,
   Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server, Lsp.Analysis, Lsp.Facts,
-  Lsp.Project,
+  Lsp.Project, Lsp.Ide,
   Lsp.Ide.Diagnostics, Lsp.Protocol.Diagnostics;
 
 const
@@ -89,6 +91,46 @@ const
     ''#10 +
     'implementation'#10 +
     ''#10 +
+    'end.'#10;
+
+  { Real-frontend cross-file pair (gap g4u): a unit caller of an imported
+    routine. The URIs map nowhere on disk, so every byte the analyser sees
+    must come from open buffers -- never from stale disk content. }
+  G4U_LIB_URI = 'file:///gapfix/oldlib.pas';
+  G4U_APP_URI = 'file:///gapfix/app.pas';
+
+  G4U_LIB_CLEAN =
+    'unit OldLib;'#10 +
+    'interface'#10 +
+    'function Twice(A: Int): Int;'#10 +
+    'implementation'#10 +
+    'function Twice(A: Int): Int;'#10 +
+    'begin'#10 +
+    '  Result := A + A;'#10 +
+    'end;'#10 +
+    'end.'#10;
+
+  G4U_LIB_BROKEN =
+    'unit OldLib;'#10 +
+    'interface'#10 +
+    'function Twice(A: String): String;'#10 +
+    'implementation'#10 +
+    'function Twice(A: String): String;'#10 +
+    'begin'#10 +
+    '  Result := A;'#10 +
+    'end;'#10 +
+    'end.'#10;
+
+  G4U_APP =
+    'unit App;'#10 +
+    'interface'#10 +
+    'uses OldLib;'#10 +
+    'function Quad(A: Int): Int;'#10 +
+    'implementation'#10 +
+    'function Quad(A: Int): Int;'#10 +
+    'begin'#10 +
+    '  Result := Twice(Twice(A));'#10 +
+    'end;'#10 +
     'end.'#10;
 
   F10_SOLO_BAD =
@@ -203,6 +245,7 @@ type
     procedure TestFixtureRoundTrip;
     procedure TestRefreshRequestedOnDependencyEdit;
     procedure TestDetectChangedReportsDirect;
+    procedure TestRealFrontendUnitCallerSeesImportTypeError;
   end;
 
 implementation
@@ -2372,6 +2415,123 @@ begin
       Retained, nil));
   finally
     Retained.Free();
+    Host.Free();
+    Frontend.Free();
+  end;
+end;
+
+{ Real-frontend cross-file regression test (gap g4u): the caller is a unit,
+  not a program, and no mocks stand in for the compiler. Breaking the
+  imported routine's signature in the library buffer must surface a type
+  diagnostic on the unit caller after the breaking edit, and reverting the
+  library must clear it with the baseline result id restored. The fixture
+  URIs map nowhere on disk, so the analyser can only see the broken
+  interface when the host hands dependent re-analysis every open buffer,
+  not just the edited file. }
+procedure TTestLspDiagnostics.TestRealFrontendUnitCallerSeesImportTypeError;
+var
+  Frontend: TFrontendAdapter;
+  Host: TAnalysisHost;
+  Snap: TAnalysisSnapshot;
+  LibId, AppId: TFileId;
+  Report: TDiagnosticsReport;
+  CleanId, BrokenId: string;
+  Changes: array[0..0] of TTextContentChange;
+  Err: string;
+begin
+  Frontend := TFrontendAdapter.Create();
+  Host := TAnalysisHost.Create(Frontend);
+  try
+    LibId := Host.ApplyDocumentOpen(G4U_LIB_URI, 'blaise', 1, G4U_LIB_CLEAN);
+    AppId := Host.ApplyDocumentOpen(G4U_APP_URI, 'blaise', 1, G4U_APP);
+    AssertTrue('library opened', LibId > 0);
+    AssertTrue('caller opened', AppId > 0);
+
+    Snap := Host.CreateSnapshot();
+    try
+      Report := PullFileDiagnostics(Snap, AppId, '');
+      try
+        AssertNotNull('clean caller pull yields a report', Report);
+        AssertFalse('clean caller pull is full', Report.Unchanged);
+        AssertEquals('caller has no diagnostics before the break', Int64(0),
+          Int64(Report.Items.Count));
+        CleanId := Report.ResultId;
+        AssertTrue('clean caller id is stable', CleanId <> '');
+      finally
+        Report.Free();
+      end;
+      Report := PullFileDiagnostics(Snap, LibId, '');
+      try
+        AssertEquals('library itself is clean', Int64(0),
+          Int64(Report.Items.Count));
+      finally
+        Report.Free();
+      end;
+    finally
+      Snap.Free();
+    end;
+
+    { Break the import signature in the buffer only. }
+    Changes[0].HasRange := False;
+    Changes[0].NewText := G4U_LIB_BROKEN;
+    AssertTrue('library change applies',
+      Host.ApplyDocumentChange(G4U_LIB_URI, 2, Changes, peUtf16, Err));
+    AssertTrue('interface edit re-analyses library plus caller',
+      Host.LastReanalysedCount >= 2);
+
+    Snap := Host.CreateSnapshot();
+    try
+      Report := PullFileDiagnostics(Snap, AppId, CleanId);
+      try
+        AssertNotNull('broken caller pull yields a report', Report);
+        AssertFalse('breaking edit moves the caller report',
+          Report.Unchanged);
+        BrokenId := Report.ResultId;
+        AssertTrue('broken caller id differs', BrokenId <> CleanId);
+        AssertEquals('caller gains exactly the import type error', Int64(1),
+          Int64(Report.Items.Count));
+        AssertEquals('import type error is an error', Int64(1),
+          Int64(Report.Items[0].Severity));
+        AssertTrue('import type error names the imported routine',
+          Pos('Twice', Report.Items[0].Message) > 0);
+        AssertTrue('import type error carries a range',
+          Report.Items[0].Span.EndOffset > Report.Items[0].Span.StartOffset);
+      finally
+        Report.Free();
+      end;
+      Report := PullFileDiagnostics(Snap, LibId, '');
+      try
+        AssertEquals('self-consistent library stays clean', Int64(0),
+          Int64(Report.Items.Count));
+      finally
+        Report.Free();
+      end;
+    finally
+      Snap.Free();
+    end;
+
+    { Revert the library: the caller goes clean with its baseline id. }
+    Changes[0].HasRange := False;
+    Changes[0].NewText := G4U_LIB_CLEAN;
+    AssertTrue('revert applies',
+      Host.ApplyDocumentChange(G4U_LIB_URI, 3, Changes, peUtf16, Err));
+    Snap := Host.CreateSnapshot();
+    try
+      Report := PullFileDiagnostics(Snap, AppId, BrokenId);
+      try
+        AssertNotNull('reverted caller pull yields a report', Report);
+        AssertFalse('revert moves the caller report', Report.Unchanged);
+        AssertEquals('caller is clean after revert', Int64(0),
+          Int64(Report.Items.Count));
+        AssertEquals('revert restores the baseline id', CleanId,
+          Report.ResultId);
+      finally
+        Report.Free();
+      end;
+    finally
+      Snap.Free();
+    end;
+  finally
     Host.Free();
     Frontend.Free();
   end;

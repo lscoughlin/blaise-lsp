@@ -1022,6 +1022,12 @@ begin
 
     Overlays := TDictionary<string, string>.Create();
     try
+      { Seed every open buffer, not just the file under analysis: imports
+        resolve through these overlays, so without them a dependent
+        re-analysis after an unsaved import edit reads the stale on-disk
+        interface and the caller stays silent. Closed files still resolve
+        from disk via the provider fallback. }
+      FStore.CollectOpenOverlays(Overlays);
       Overlays[Doc.FilePath] := Doc.Text;
       Defines := TStringList.Create();
       try
