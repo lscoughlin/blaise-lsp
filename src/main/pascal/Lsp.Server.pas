@@ -6,7 +6,7 @@ unit Lsp.Server;
 interface
 
 uses
-  SysUtils, Classes, Generics.Collections, Json.Types, Json.Parser, Json.Writer,
+  SysUtils, Classes, Streams, StrUtils, Generics.Collections, Json.Types, Json.Parser, Json.Writer,
   Lsp.Types, Lsp.Transport, Lsp.Text;
 
 type
