@@ -780,7 +780,7 @@ var
   FileId: TFileId;
   Index: TLineIndex;
   DiagsArr: TJSONArray;
-  DiagsObj: TJSONObject;
+  ParamsObj: TJSONObject;
   DiagObj: TJSONObject;
   RangeObj: TJSONObject;
   I, J: Int;
@@ -788,7 +788,9 @@ var
   RelatedArr: TJSONArray;
   RelObj: TJSONObject;
   RelRangeObj: TJSONObject;
-  Msg: string;
+  SourceStr: string;
+  CodeStr: string;
+  NotificationJson: string;
 begin
   FileId := FDocuments.FindByUri(AUri);
   if FileId <= 0 then
@@ -803,40 +805,78 @@ begin
   end;
 
   DiagsArr := TJSONArray.Create();
-  for I := 0 to High(ADiags) do
-  begin
-    DiagObj := TJSONObject.Create();
-    
-    { Convert span to range }
-    if Index <> nil then
-      Range := Index.ByteSpanToRange(ADiags[I].Span, FClientCaps.PositionEncoding)
-    else
+  try
+    for I := 0 to High(ADiags) do
     begin
-      Range.StartPos.Line := 0;
-      Range.StartPos.Character := 0;
-      Range.EndPos.Line := 0;
-      Range.EndPos.Character := 0;
+      DiagObj := TJSONObject.Create();
+      
+      { Convert span to range }
+      if Index <> nil then
+        Range := Index.ByteSpanToRange(ADiags[I].Span, FClientCaps.PositionEncoding)
+      else
+      begin
+        Range.StartPos.Line := 0;
+        Range.StartPos.Character := 0;
+        Range.EndPos.Line := 0;
+        Range.EndPos.Character := 0;
+      end;
+
+      RangeObj := TJSONObject.Create();
+      begin
+        var StartObj := TJSONObject.Create();
+        StartObj.Add('line', Int64(Range.StartPos.Line));
+        StartObj.Add('character', Int64(Range.StartPos.Character));
+        RangeObj.Add('start', StartObj);
+
+        var EndObj := TJSONObject.Create();
+        EndObj.Add('line', Int64(Range.EndPos.Line));
+        EndObj.Add('character', Int64(Range.EndPos.Character));
+        RangeObj.Add('end', EndObj);
+      end;
+      DiagObj.Add('range', RangeObj);
+      DiagObj.Add('severity', Int64(ADiags[I].Severity));
+
+      CodeStr := ADiags[I].Code;
+      if CodeStr <> '' then
+        DiagObj.Add('code', TJSONString.Create(CodeStr));
+
+      SourceStr := ADiags[I].Source;
+      if SourceStr = '' then
+        SourceStr := 'blaise';
+      DiagObj.Add('source', TJSONString.Create(SourceStr));
+      DiagObj.Add('message', TJSONString.Create(ADiags[I].Message));
+
+      if Length(ADiags[I].Related) > 0 then
+      begin
+        RelatedArr := TJSONArray.Create();
+        for J := 0 to High(ADiags[I].Related) do
+        begin
+          RelObj := TJSONObject.Create();
+          RelObj.Add('message', TJSONString.Create(ADiags[I].Related[J].Message));
+          RelatedArr.Add(RelObj);
+        end;
+        DiagObj.Add('relatedInformation', RelatedArr);
+      end;
+
+      DiagsArr.Add(DiagObj);
     end;
 
-    RangeObj := TJSONObject.Create();
-    begin
-      var StartObj := TJSONObject.Create();
-      StartObj.Add('line', Int64(Range.StartPos.Line));
-      StartObj.Add('character', Int64(Range.StartPos.Character));
-      RangeObj.Add('start', StartObj);
+    ParamsObj := TJSONObject.Create();
+    try
+      ParamsObj.Add('uri', TJSONString.Create(AUri));
+      if AHasVersion then
+        ParamsObj.Add('version', Int64(AVersion));
+      ParamsObj.Add('diagnostics', DiagsArr);
 
-      var EndObj := TJSONObject.Create();
-      EndObj.Add('line', Int64(Range.EndPos.Line));
-      EndObj.Add('character', Int64(Range.EndPos.Character));
-      RangeObj.Add('end', EndObj);
+      NotificationJson := BuildNotificationJson('textDocument/publishDiagnostics', ParamsObj);
+      FWriter.WriteFrame(NotificationJson);
+    finally
+      ParamsObj.Free();
     end;
-    DiagObj.Add('range', RangeObj);
-    DiagObj.Add('severity', Int64(ADiags[I].Severity));
-    DiagObj.Add('message', TJSONString.Create(ADiags[I].Message));
-    DiagObj.Add('source', TJSONString.Create(ADiags[I].Source));
-    DiagsArr.Add(DiagObj); { Let's do proper diagnostic object }
+  except
+    DiagsArr.Free();
+    raise;
   end;
-  DiagsArr.Free();
 end;
 
 procedure TLspServer.RequestDiagnosticRefresh();
