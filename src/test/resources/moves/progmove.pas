@@ -1,0 +1,3 @@
+program ProgMove;
+begin
+end.
