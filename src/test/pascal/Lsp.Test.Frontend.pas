@@ -14,6 +14,7 @@ type
   published
     procedure TestParseFileSyntax_ValidAndOutline;
     procedure TestParseFileSyntax_RecoveryIncompleteMember;
+    procedure TestParseFileSyntax_ProgramUsesEdgesAreInterfaceEdges;
     procedure TestAnalyseFileSemantics_TwoInMemoryUnits;
     procedure TestAnalyseFileSemantics_InterfaceFingerprintChangesOnlyOnExportEdit;
     procedure TestAnalyseFileSemantics_CycleAndUnresolvedUses;
@@ -85,6 +86,43 @@ begin
       AssertTrue('Should be unit', Syntax.IsUnit);
       AssertTrue('Should capture incomplete members', Syntax.IncompleteMembers.Count > 0);
       AssertEquals('Receiver name should be Customer', 'Customer', Syntax.IncompleteMembers[0].ReceiverName);
+    finally
+      Syntax.Free();
+    end;
+  finally
+    Provider.Free();
+  end;
+end;
+
+{ Programs have a single uses clause feeding the main block. It must be
+  recorded as an interface edge (gap b): without it the unit graph never
+  treats programs as dependents, so a dependency interface edit never
+  re-analyses program callers. }
+procedure TTestLspFrontend.TestParseFileSyntax_ProgramUsesEdgesAreInterfaceEdges;
+var
+  Provider: TSnapshotSourceProvider;
+  Source: string;
+  Syntax: TFileSyntaxFacts;
+begin
+  Source := 'program NavApp;' + #10 +
+            '' + #10 +
+            'uses NavLib;' + #10 +
+            '' + #10 +
+            'begin' + #10 +
+            'end.';
+
+  Provider := TSnapshotSourceProvider.Create();
+  try
+    Provider.SetOverlay('NavApp.pas', Source);
+    Syntax := TLspFrontend.ParseFileSyntax(20, 'NavApp.pas', Source, 1, nil, Provider);
+    try
+      AssertFalse('program is not a unit', Syntax.IsUnit);
+      AssertEquals('program module name', 'NavApp', Syntax.ModuleName);
+      AssertEquals('program records its uses edge', 1, Syntax.UsesEdges.Count);
+      AssertEquals('program edge names the library', 'NavLib',
+        Syntax.UsesEdges[0].UnitName);
+      AssertTrue('program edge counts as interface',
+        Syntax.UsesEdges[0].IsInterfaceSection);
     finally
       Syntax.Free();
     end;

@@ -114,6 +114,7 @@ type
     procedure TestCapabilitiesAdvertiseFourProviders;
     procedure TestRealFrontendCrossFileDefinition_ReachesBody;
     procedure TestRealFrontendOverloadedCrossFileDefinition_ReachesBody;
+    procedure TestRealFrontendCrossFileDeclaration_ReachesInterface;
     procedure TestAdapterDefinition_LocationLink;
     procedure TestAdapterDefinition_LocationFallback;
     procedure TestTranscriptDefinition_LocationLink;
@@ -1023,6 +1024,15 @@ begin
       AssertEquals('definition yields one target', Int64(1), Int64(Targets.Count));
       AssertEquals('definition lands in the library file', Int64(10),
         Int64(Targets[0].FileId));
+      { Routines publish only a name span; the target must still carry a
+        usable range (gap a: zero Span used to reject every routine). }
+      AssertTrue('definition target range is usable',
+        Targets[0].Span.EndOffset > Targets[0].Span.StartOffset);
+      AssertTrue('definition target name range is usable',
+        Targets[0].NameSpan.EndOffset > Targets[0].NameSpan.StartOffset);
+      AssertTrue('definition resolves to the implementation body',
+        Snap.FindDeclByKey(Targets[0].DeclKey, Decl) and
+        (not Decl.IsInterfaceSection));
     finally
       Targets.Free();
     end;
@@ -1062,6 +1072,55 @@ begin
       AssertEquals('definition yields one target', Int64(1), Int64(Targets.Count));
       AssertEquals('definition lands in the library file', Int64(10),
         Int64(Targets[0].FileId));
+      AssertTrue('definition target range is usable',
+        Targets[0].Span.EndOffset > Targets[0].Span.StartOffset);
+      AssertTrue('definition target name range is usable',
+        Targets[0].NameSpan.EndOffset > Targets[0].NameSpan.StartOffset);
+      AssertTrue('definition resolves to the implementation body',
+        Snap.FindDeclByKey(Targets[0].DeclKey, Decl) and
+        (not Decl.IsInterfaceSection));
+    finally
+      Targets.Free();
+    end;
+  finally
+    Snap.Free();
+    SemMap.Free();
+    SynMap.Free();
+    LibFacts.Free();
+    AppFacts.Free();
+  end;
+end;
+
+{ Declaration follows the interface link: the same call site must land on
+  the library heading (which, like the body, carries only a name span). }
+procedure TTestLspNavigate.TestRealFrontendCrossFileDeclaration_ReachesInterface;
+var
+  Snap: TAnalysisSnapshot;
+  SemMap: TDictionary<string, TFileSemanticFacts>;
+  SynMap: TDictionary<TFileId, TFileSyntaxFacts>;
+  LibFacts, AppFacts: TFileSemanticFacts;
+  Off: Int;
+  Ref: TSemanticRef;
+  Decl: TSemanticDecl;
+  Targets: TList<TNavigateTarget>;
+begin
+  BuildRealNavSnapshot('NavLib', REALNAV_LIB_TEXT, 'NavApp', REALNAV_APP_TEXT,
+    10, 20, Snap, SemMap, SynMap, LibFacts, AppFacts);
+  try
+    Off := ScanFor(REALNAV_APP_TEXT, 'PaintShape(1)', 0);
+    AssertTrue('call site found', Off >= 0);
+    AssertTrue('reference covers the call name',
+      FindRefAtOffset(AppFacts, Off + 2, Ref));
+    Targets := NavigateInSnapshot(Snap, 20, Off + 2, navDeclaration);
+    try
+      AssertEquals('declaration yields one target', Int64(1), Int64(Targets.Count));
+      AssertEquals('declaration lands in the library file', Int64(10),
+        Int64(Targets[0].FileId));
+      AssertTrue('declaration target range is usable',
+        Targets[0].Span.EndOffset > Targets[0].Span.StartOffset);
+      AssertTrue('declaration resolves to the interface heading',
+        Snap.FindDeclByKey(Targets[0].DeclKey, Decl) and
+        Decl.IsInterfaceSection);
     finally
       Targets.Free();
     end;

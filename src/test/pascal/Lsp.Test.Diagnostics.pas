@@ -196,6 +196,7 @@ type
     procedure TestWorkspacePull;
     procedure TestVersionedPushAndEmptyAfterFix;
     procedure TestPushWithoutVersionSupport;
+    procedure TestPushRepublishesCallerAfterDependencyEdit;
     procedure TestPullTranscript;
     procedure TestEncodingUtf16Utf8;
     procedure TestUnknownFilePullIsEmpty;
@@ -1497,6 +1498,184 @@ begin
             Params.Free();
           end;
         finally
+          Frames.Free();
+        end;
+      finally
+        Server.Handler := nil;
+        HandlerIntf := nil;
+        Handler.Free();
+      end;
+    finally
+      Server.Free();
+      OutStream.Free();
+      InStream.Free();
+    end;
+  finally
+    ProviderIntf := nil;
+    Provider.Free();
+    Host.Free();
+    Frontend.Free();
+  end;
+end;
+
+{ Push clients hold no pull state: after a dependency interface edit the
+  push fallback must republish the caller (gap b), not just the edited
+  file. Drives three didOpens and one breaking didChange through server
+  messages and asserts the caller publish carries the import type error. }
+procedure TTestLspDiagnostics.TestPushRepublishesCallerAfterDependencyEdit;
+var
+  Frontend: TMockDiagFrontend;
+  Host: TAnalysisHost;
+  Provider: TPinnedSnapshotProvider;
+  ProviderIntf: ISnapshotProvider;
+  Handler: TDiagnosticsHandler;
+  HandlerIntf: ILspRequestHandler;
+  Server: TLspServer;
+  InStream: TMemoryInputStream;
+  OutStream: TMemoryOutputStream;
+  Frames: TStringList;
+  Changes: array[0..0] of TTextContentChange;
+  Err: string;
+  Msg: TJsonRpcMessage;
+  Code: Int32;
+  MsgErr: string;
+  I, J: Int;
+  Publishes: TList<TJSONData>;
+  Params: TJSONData;
+  Uri: string;
+  CallerSeen, CallerDiagSeen, LibSeen: Boolean;
+begin
+  Frontend := TMockDiagFrontend.Create('fp-1');
+  Host := OpenStandardHost(Frontend, F10_LIBA_CLEAN);
+  Provider := TPinnedSnapshotProvider.Create(Host);
+  ProviderIntf := Provider;
+  try
+    Provider.Refresh();
+
+    InStream := TMemoryInputStream.Create('');
+    OutStream := TMemoryOutputStream.Create();
+    Server := TLspServer.Create(InStream, OutStream, nil);
+    try
+      Handler := TDiagnosticsHandler.Create(Server, ProviderIntf);
+      HandlerIntf := Handler;
+      try
+        Server.Handler := HandlerIntf;
+        AssertTrue('initialize without pull support',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+            '"params":{"rootUri":"file:///f10","capabilities":{' +
+            '"textDocument":{"publishDiagnostics":{"versionSupport":true}}}}}'));
+        AssertTrue('initialized',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"initialized","params":{}}'));
+        AssertTrue('didOpen LibA',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{' +
+            '"textDocument":{"uri":"' + F10_LIBA_URI + '","languageId":' +
+            '"blaise","version":1,"text":"' + JsonEscape(F10_LIBA_CLEAN) +
+            '"}}}'));
+        AssertTrue('didOpen AppB',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{' +
+            '"textDocument":{"uri":"' + F10_APPB_URI + '","languageId":' +
+            '"blaise","version":1,"text":"' + JsonEscape(F10_APPB) +
+            '"}}}'));
+        AssertTrue('didOpen LibC',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{' +
+            '"textDocument":{"uri":"' + F10_LIBC_URI + '","languageId":' +
+            '"blaise","version":1,"text":"' + JsonEscape(F10_LIBC) +
+            '"}}}'));
+
+        Frames := ReadFrames(OutStream.ToString());
+        try
+          I := 0;
+          for J := 0 to Frames.Count - 1 do
+          begin
+            if not ParseJsonRpcMessage(Frames[J], Msg, Code, MsgErr) then
+              Continue;
+            if (Msg.Kind = jrkNotification) and
+              (Msg.Method = 'textDocument/publishDiagnostics') then
+              I := I + 1;
+            if Msg.Params <> nil then
+              Msg.Params.Free();
+            if Msg.Result <> nil then
+              Msg.Result.Free();
+            if Msg.ErrorData <> nil then
+              Msg.ErrorData.Free();
+          end;
+          AssertEquals('three publishes after opens', Int64(3), Int64(I));
+        finally
+          Frames.Free();
+        end;
+
+        { Break the import interface the way a lib edit does. }
+        Frontend.SetUnitFingerprint('LibA', 'fp-2');
+        Changes[0].HasRange := False;
+        Changes[0].NewText := F10_LIBA_BAD;
+        AssertTrue('LibA change applies to host',
+          Host.ApplyDocumentChange(F10_LIBA_URI, 2, Changes, peUtf16, Err));
+        AssertTrue('interface edit reanalyses dependents',
+          Host.LastReanalysedCount >= 2);
+        Provider.Refresh();
+        AssertTrue('didChange re-publishes',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"textDocument/didChange","params":{' +
+            '"textDocument":{"uri":"' + F10_LIBA_URI + '","version":2},' +
+            '"contentChanges":[{"text":"' + JsonEscape(F10_LIBA_BAD) +
+            '"}]}}'));
+
+        Frames := ReadFrames(OutStream.ToString());
+        Publishes := TList<TJSONData>.Create();
+        try
+          for I := 0 to Frames.Count - 1 do
+          begin
+            if not ParseJsonRpcMessage(Frames[I], Msg, Code, MsgErr) then
+              Continue;
+            if (Msg.Kind = jrkNotification) and
+              (Msg.Method = 'textDocument/publishDiagnostics') then
+              Publishes.Add(Msg.Params)
+            else if Msg.Params <> nil then
+              Msg.Params.Free();
+            if Msg.Result <> nil then
+              Msg.Result.Free();
+            if Msg.ErrorData <> nil then
+              Msg.ErrorData.Free();
+          end;
+          { Three files published on open; the breaking edit republishes
+            the library and its caller while the unrelated unit stays
+            silent. }
+          AssertEquals('opens plus library and caller republishes', Int64(5),
+            Int64(Publishes.Count));
+          CallerSeen := False;
+          CallerDiagSeen := False;
+          LibSeen := False;
+          for I := 0 to Publishes.Count - 1 do
+          begin
+            Params := Publishes[I];
+            Uri := Params.FindPath('uri').AsString;
+            if Uri = F10_APPB_URI then
+            begin
+              CallerSeen := True;
+              if Int64(Params.FindPath('diagnostics').Count) = Int64(1) then
+              begin
+                CallerDiagSeen :=
+                  TJSONArray(Params.FindPath('diagnostics'))[0].FindPath(
+                    'message').AsString =
+                  'cannot pass Str to LibA.Add(Int, Int) (F10 fixture)';
+              end;
+            end
+            else if Uri = F10_LIBA_URI then
+              LibSeen := True;
+          end;
+          AssertTrue('caller republished', CallerSeen);
+          AssertTrue('library republished', LibSeen);
+          AssertTrue('caller republish carries the import type error',
+            CallerDiagSeen);
+        finally
+          for I := 0 to Publishes.Count - 1 do
+            Publishes[I].Free();
+          Publishes.Free();
           Frames.Free();
         end;
       finally
