@@ -154,7 +154,7 @@ var
   EncStr: string;
 begin
   if AParams = nil then
-    Exit();
+    Exit;
     
   CapsObj := AParams.GetPath('capabilities');
   if (CapsObj <> nil) and (CapsObj is TJSONObject) then
@@ -382,11 +382,11 @@ var
 begin
   Result := '';
   if not (AParams is TJSONObject) then
-    Exit();
+    Exit;
     
   TextDoc := TJSONObject(AParams).GetPath('textDocument');
   if not (TextDoc is TJSONObject) then
-    Exit();
+    Exit;
 
   UriNode := TJSONObject(TextDoc).GetPath('uri');
   LangNode := TJSONObject(TextDoc).GetPath('languageId');
@@ -424,13 +424,13 @@ var
 begin
   Result := '';
   if not (AParams is TJSONObject) then
-    Exit();
+    Exit;
 
   TextDoc := TJSONObject(AParams).GetPath('textDocument');
   ContentChanges := TJSONObject(AParams).GetPath('contentChanges');
 
   if not (TextDoc is TJSONObject) then
-    Exit();
+    Exit;
 
   UriNode := TJSONObject(TextDoc).GetPath('uri');
   VersionNode := TJSONObject(TextDoc).GetPath('version');
@@ -508,10 +508,10 @@ var
 begin
   Result := '';
   if not (AParams is TJSONObject) then
-    Exit();
+    Exit;
   TextDoc := TJSONObject(AParams).GetPath('textDocument');
   if not (TextDoc is TJSONObject) then
-    Exit();
+    Exit;
   UriNode := TJSONObject(TextDoc).GetPath('uri');
   TextNode := TJSONObject(TextDoc).GetPath('text');
   if UriNode is TJSONString then
@@ -534,10 +534,10 @@ var
 begin
   Result := '';
   if not (AParams is TJSONObject) then
-    Exit();
+    Exit;
   TextDoc := TJSONObject(AParams).GetPath('textDocument');
   if not (TextDoc is TJSONObject) then
-    Exit();
+    Exit;
   UriNode := TJSONObject(TextDoc).GetPath('uri');
   if UriNode is TJSONString then
     Uri := TJSONString(UriNode).Value;
@@ -558,10 +558,10 @@ var
 begin
   Result := '';
   if not (AParams is TJSONObject) then
-    Exit();
+    Exit;
   EventNode := TJSONObject(AParams).GetPath('event');
   if not (EventNode is TJSONObject) then
-    Exit();
+    Exit;
 
   AddedList := TStringList.Create();
   RemovedList := TStringList.Create();
