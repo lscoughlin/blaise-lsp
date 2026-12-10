@@ -26,7 +26,8 @@ uses
   Lsp.Test.Rename,
   Lsp.Test.Actions,
   Lsp.Test.Format,
-  Lsp.Test.Links;
+  Lsp.Test.Links,
+  Lsp.Test.Moves;
 
 implementation
 

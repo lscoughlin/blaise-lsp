@@ -23,7 +23,7 @@ uses
   Lsp.Ide.Occurrences, Lsp.Protocol.Diagnostics,
   Lsp.Ide.Symbols, Lsp.Ide.Hierarchy, Lsp.Ide.Regions, Lsp.Ide.Tokens,
   Lsp.Ide.Hints, Lsp.Ide.Rename, Lsp.Protocol.Actions, Lsp.Ide.Format,
-  Lsp.Ide.Links;
+  Lsp.Ide.Links, Lsp.Ide.Moves;
 
 type
   { Notification hook for coordinator-owned server wiring (host sync,
@@ -109,8 +109,11 @@ type
     FActions: TActionsHandler;
     FFormat: TFormatHandler;
     FLinks: TLinksHandler;
+    FMoves: TMovesHandler;
     procedure SyncDocument(AFileId: TFileId; AServer: TObject);
     procedure CloseDocument(AFileId: TFileId; AServer: TObject);
+    procedure RefreshSnapshots;
+    procedure RenameFiles(const AOldUri, ANewUri: string);
   public
     constructor Create;
     destructor Destroy; override;
@@ -128,6 +131,7 @@ type
     procedure WireActions;
     procedure WireFormat;
     procedure WireLinks;
+    procedure WireMoves;
     property Host: TAnalysisHost read FHost;
     property Composite: TIdeCompositeHandler read FComposite;
   end;
@@ -382,6 +386,7 @@ begin
   FActions := nil;
   FFormat := nil;
   FLinks := nil;
+  FMoves := nil;
 end;
 
 destructor TServerAssembly.Destroy;
@@ -401,6 +406,7 @@ begin
   FActions.Free();
   FFormat.Free();
   FLinks.Free();
+  FMoves.Free();
   FComposite.Free();
   FProvider.Free();
   FHost.Free();
@@ -420,6 +426,14 @@ begin
   if Doc = nil then
     Exit;
   FHost.SyncServerDocument(Doc.Uri, Doc.LanguageId, Doc.Version, Doc.Text);
+  RefreshSnapshots();
+end;
+
+{ Rebinds every pinned-snapshot leaf after the host changed. Hints and
+  actions resolve through the provider on each request and links reads the
+  host directly, so only the Snapshot-property leaves rebind here. }
+procedure TServerAssembly.RefreshSnapshots;
+begin
   FProvider.Invalidate();
   { Pinned-snapshot leaves rebind to the refreshed snapshot; the host
     revision only moves when analysis actually re-ran. }
@@ -437,6 +451,27 @@ begin
     FRename.Snapshot := FProvider.CurrentSnapshot();
   if FFormat <> nil then
     FFormat.Snapshot := FProvider.CurrentSnapshot();
+  if FMoves <> nil then
+    FMoves.Snapshot := FProvider.CurrentSnapshot();
+end;
+
+{ Server didRename fan-out: the server already mirrored the buffer onto the
+  new URI, so refresh the host (close plus open re-analyses and refreshes
+  dependents) and rebind snapshots. Unknown files are refused by the host
+  path and leave the snapshot untouched. }
+procedure TServerAssembly.RenameFiles(const AOldUri, ANewUri: string);
+var
+  Doc: TDocumentRecord;
+  NewId: TFileId;
+begin
+  if FServer = nil then
+    Exit;
+  Doc := FServer.Documents.GetDocument(FServer.Documents.FindByUri(ANewUri));
+  if Doc = nil then
+    Exit;
+  if ApplyDidRenameFiles(FHost, AOldUri, ANewUri, Doc.LanguageId,
+    Doc.Version, NewId) then
+    RefreshSnapshots();
 end;
 
 procedure TServerAssembly.CloseDocument(AFileId: TFileId; AServer: TObject);
@@ -491,6 +526,12 @@ begin
     FComposite.Add(FFormat);
   if FLinks <> nil then
     FComposite.Add(FLinks);
+  if FMoves <> nil then
+    FComposite.Add(FMoves);
+  AServer.OnRenameFiles := procedure(const AOldUri, ANewUri: string)
+  begin
+    RenameFiles(AOldUri, ANewUri);
+  end;
   FInspect.SnapshotProvider := function: TAnalysisSnapshot
   begin
     Result := FProvider.CurrentSnapshot();
@@ -635,6 +676,17 @@ begin
   begin
     FLinks := TLinksHandler.Create(FServer, FHost);
     FComposite.Add(FLinks);
+  end;
+end;
+
+procedure TServerAssembly.WireMoves;
+begin
+  if FMoves = nil then
+  begin
+    FMoves := TMovesHandler.Create(FServer);
+    FMoves.Host := FHost;
+    FMoves.Snapshot := FProvider.CurrentSnapshot();
+    FComposite.Add(FMoves);
   end;
 end;
 

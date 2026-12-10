@@ -664,7 +664,10 @@ begin
     begin
       if (ACancel <> nil) and ACancel.IsCancelled() then
         Exit;
+      { An explicit willRename file-operation flag grants moves on its own;
+        otherwise a rename-capable resource operation does (F11 precedent). }
       PairEdits := ComputeMoveEdits(FSnapshot, AOldUris[I], ANewUris[I],
+        FServer.ClientCaps.SupportsWillRenameFiles or
         FServer.ClientCaps.SupportsResourceOperations, -1, MoveErr, ACancel);
       try
         if (ACancel <> nil) and ACancel.IsCancelled() then

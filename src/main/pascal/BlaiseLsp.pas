@@ -70,6 +70,7 @@ begin
           Assembly.WireActions();
           Assembly.WireFormat();
           Assembly.WireLinks();
+          Assembly.WireMoves();
           WriteLn(StdErr, 'blaise-lsp server starting on stdio...');
           ExitCode := Server.Run();
           WriteLn(StdErr, 'blaise-lsp server exited with code ' + IntToStr(ExitCode));

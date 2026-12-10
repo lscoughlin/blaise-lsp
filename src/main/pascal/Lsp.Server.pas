@@ -32,6 +32,8 @@ type
     FSupportsWorkDoneProgress: Boolean;
     FSupportsVersionedDocumentChanges: Boolean;
     FSupportsResourceOperations: Boolean;
+    FSupportsWillRenameFiles: Boolean;
+    FSupportsDidRenameFiles: Boolean;
     FSupportsDynamicFileWatchers: Boolean;
     FSupportsCompletionResolve: Boolean;
     FSupportsCodeActionResolve: Boolean;
@@ -53,6 +55,8 @@ type
     property SupportsWorkDoneProgress: Boolean read FSupportsWorkDoneProgress write FSupportsWorkDoneProgress;
     property SupportsVersionedDocumentChanges: Boolean read FSupportsVersionedDocumentChanges write FSupportsVersionedDocumentChanges;
     property SupportsResourceOperations: Boolean read FSupportsResourceOperations write FSupportsResourceOperations;
+    property SupportsWillRenameFiles: Boolean read FSupportsWillRenameFiles write FSupportsWillRenameFiles;
+    property SupportsDidRenameFiles: Boolean read FSupportsDidRenameFiles write FSupportsDidRenameFiles;
     property SupportsDynamicFileWatchers: Boolean read FSupportsDynamicFileWatchers write FSupportsDynamicFileWatchers;
     property SupportsCompletionResolve: Boolean read FSupportsCompletionResolve write FSupportsCompletionResolve;
     property SupportsCodeActionResolve: Boolean read FSupportsCodeActionResolve write FSupportsCodeActionResolve;
@@ -68,9 +72,12 @@ type
     procedure OnWorkspaceChanged(const AAdded, ARemoved: TStringList; AServer: TObject);
   end;
 
+  TRenameFilesNotification = reference to procedure(const AOldUri, ANewUri: string);
+
   TLspServer = class
   private
     FDocuments: TDocumentStore;
+    FOnRenameFiles: TRenameFilesNotification;
     FReader: TLspFrameReader;
     FWriter: TLspFrameWriter;
     FClientCaps: TClientCapabilities;
@@ -95,6 +102,7 @@ type
     procedure HandleWorkspaceFolders(AParams: TJSONData);
     procedure HandleDidChangeConfiguration(AParams: TJSONData);
     procedure HandleDidChangeWatchedFiles(AParams: TJSONData);
+    procedure HandleDidRenameFiles(AParams: TJSONData);
 
     procedure RegisterActiveRequest(const AIdKey: string; AToken: TCancelToken);
     procedure UnregisterActiveRequest(const AIdKey: string);
@@ -115,6 +123,7 @@ type
     property WorkspaceFolders: TStringList read FWorkspaceFolders;
     property RootUri: string read FRootUri;
     property Handler: ILspRequestHandler read FHandler write FHandler;
+    property OnRenameFiles: TRenameFilesNotification read FOnRenameFiles write FOnRenameFiles;
     property Writer: TLspFrameWriter read FWriter;
   end;
 
@@ -152,6 +161,8 @@ begin
   FSupportsWorkDoneProgress := False;
   FSupportsVersionedDocumentChanges := False;
   FSupportsResourceOperations := False;
+  FSupportsWillRenameFiles := False;
+  FSupportsDidRenameFiles := False;
   FSupportsDynamicFileWatchers := False;
   FSupportsCompletionResolve := False;
   FSupportsCodeActionResolve := False;
@@ -182,6 +193,8 @@ begin
   FSupportsWorkDoneProgress := False;
   FSupportsVersionedDocumentChanges := False;
   FSupportsResourceOperations := False;
+  FSupportsWillRenameFiles := False;
+  FSupportsDidRenameFiles := False;
   FSupportsDynamicFileWatchers := False;
   FSupportsCompletionResolve := False;
   FSupportsCodeActionResolve := False;
@@ -292,6 +305,16 @@ begin
   ArrNode := CapsObj.FindPath('workspace.workspaceEdit.resourceOperations');
   if (ArrNode <> nil) and (ArrNode.JSONType = jtArray) and (TJSONArray(ArrNode).Count > 0) then
     FSupportsResourceOperations := True;
+
+  { LSP 3.17 file-operation client flags: whether the client accepts the
+    willRename request and sends didRename notifications. }
+  Node := CapsObj.FindPath('workspace.fileOperations.willRename');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsWillRenameFiles := Node.AsBoolean;
+
+  Node := CapsObj.FindPath('workspace.fileOperations.didRename');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsDidRenameFiles := Node.AsBoolean;
 
   Node := CapsObj.FindPath('workspace.didChangeWatchedFiles.dynamicRegistration');
   if (Node <> nil) and (Node.JSONType = jtBoolean) then
@@ -821,6 +844,52 @@ begin
   end;
 end;
 
+{ Mirrors a client file rename in the open-buffer store, then hands each
+  pair to the coordinator hook for host refresh. Malformed pairs are
+  skipped; unknown files never touch the store. }
+procedure TLspServer.HandleDidRenameFiles(AParams: TJSONData);
+var
+  FilesNode, Item, OldNode, NewNode: TJSONData;
+  I: Int;
+  OldUri, NewUri: string;
+  OldId: TFileId;
+  OldDoc: TDocumentRecord;
+begin
+  if (AParams = nil) or (AParams.JSONType <> jtObject) then
+    Exit;
+  FilesNode := AParams.FindPath('files');
+  if (FilesNode = nil) or (FilesNode.JSONType <> jtArray) then
+    Exit;
+  for I := 0 to TJSONArray(FilesNode).Count - 1 do
+  begin
+    Item := TJSONArray(FilesNode).Items[I];
+    if (Item = nil) or (Item.JSONType <> jtObject) then
+      Continue;
+    OldNode := Item.FindPath('oldUri');
+    NewNode := Item.FindPath('newUri');
+    if (OldNode = nil) or (OldNode.JSONType <> jtString) or
+      (NewNode = nil) or (NewNode.JSONType <> jtString) then
+      Continue;
+    OldUri := OldNode.AsString;
+    NewUri := NewNode.AsString;
+    if (OldUri = '') or (NewUri = '') or (OldUri = NewUri) then
+      Continue;
+    { Mirror in the server store: carry the buffer onto the new URI. }
+    OldId := FDocuments.FindByUri(OldUri);
+    if OldId > 0 then
+    begin
+      OldDoc := FDocuments.GetDocument(OldId);
+      if OldDoc <> nil then
+      begin
+        FDocuments.DidClose(OldUri);
+        FDocuments.DidOpen(NewUri, OldDoc.LanguageId, OldDoc.Version, OldDoc.Text);
+      end;
+    end;
+    if Assigned(FOnRenameFiles) then
+      FOnRenameFiles(OldUri, NewUri);
+  end;
+end;
+
 function TLspServer.ProcessSingleMessage(const ABody: string): Boolean;
 var
   Msg: TJsonRpcMessage;
@@ -943,7 +1012,9 @@ begin
       else if Method = 'workspace/didChangeConfiguration' then
         HandleDidChangeConfiguration(Msg.Params)
       else if Method = 'workspace/didChangeWatchedFiles' then
-        HandleDidChangeWatchedFiles(Msg.Params);
+        HandleDidChangeWatchedFiles(Msg.Params)
+      else if Method = 'workspace/didRenameFiles' then
+        HandleDidRenameFiles(Msg.Params);
       { Unknown notifications are ignored per JSON-RPC 2.0 / LSP 3.17 }
     end;
   finally
