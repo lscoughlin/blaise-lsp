@@ -296,7 +296,7 @@ begin
     { textDocumentSync: incremental (2) + openClose + save }
     TextDocSyncObj := TJSONObject.Create();
     TextDocSyncObj.Add('openClose', TJSONBoolean.Create(True));
-    TextDocSyncObj.Add('change', TJSONNumber.Create(2)); { 2 = Incremental }
+    TextDocSyncObj.Add('change', Int64(2)); { 2 = Incremental }
     TextDocSyncObj.Add('save', TJSONBoolean.Create(True));
     CapsObj.Add('textDocumentSync', TextDocSyncObj);
 
@@ -819,16 +819,22 @@ begin
     end;
 
     RangeObj := TJSONObject.Create();
-    RangeObj.Add('line', TJSONNumber.Create(Range.StartPos.Line));
-    RangeObj.Add('character', TJSONNumber.Create(Range.StartPos.Character));
-    DiagObj.Add('range', RangeObj);
+    begin
+      var StartObj := TJSONObject.Create();
+      StartObj.Add('line', Int64(Range.StartPos.Line));
+      StartObj.Add('character', Int64(Range.StartPos.Character));
+      RangeObj.Add('start', StartObj);
 
-    { End range }
-    RangeObj := TJSONObject.Create();
-    RangeObj.Add('line', TJSONNumber.Create(Range.EndPos.Line));
-    RangeObj.Add('character', TJSONNumber.Create(Range.EndPos.Character));
-    DiagObj.Add('end', RangeObj); { Wait, LSP uses range object with start and end }
-    DiagObj.Free(); { Let's do proper diagnostic object }
+      var EndObj := TJSONObject.Create();
+      EndObj.Add('line', Int64(Range.EndPos.Line));
+      EndObj.Add('character', Int64(Range.EndPos.Character));
+      RangeObj.Add('end', EndObj);
+    end;
+    DiagObj.Add('range', RangeObj);
+    DiagObj.Add('severity', Int64(ADiags[I].Severity));
+    DiagObj.Add('message', TJSONString.Create(ADiags[I].Message));
+    DiagObj.Add('source', TJSONString.Create(ADiags[I].Source));
+    DiagsArr.Add(DiagObj); { Let's do proper diagnostic object }
   end;
   DiagsArr.Free();
 end;
