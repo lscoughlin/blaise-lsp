@@ -415,6 +415,132 @@ begin
   Result := True;
 end;
 
+procedure AddMoveEditOnce(AEdits: TList<TRenameEdit>; const AEdit: TRenameEdit);
+var
+  K: Int;
+begin
+  for K := 0 to AEdits.Count - 1 do
+  begin
+    if (AEdits[K].FileId = AEdit.FileId) and
+      (AEdits[K].Span.StartOffset = AEdit.Span.StartOffset) and
+      (AEdits[K].Span.EndOffset = AEdit.Span.EndOffset) then
+      Exit;
+  end;
+  AEdits.Add(AEdit);
+end;
+
+procedure SortMoveEdits(AEdits: TList<TRenameEdit>);
+var
+  I, J: Int;
+  Cur: TRenameEdit;
+begin
+  for I := 1 to AEdits.Count - 1 do
+  begin
+    Cur := AEdits[I];
+    J := I - 1;
+    while (J >= 0) and ((AEdits[J].FileId > Cur.FileId) or
+      ((AEdits[J].FileId = Cur.FileId) and (AEdits[J].Span.StartOffset > Cur.Span.StartOffset)) do
+    begin
+      AEdits[J + 1] := AEdits[J];
+      J := J - 1;
+    end;
+    AEdits[J + 1] := Cur;
+  end;
+end;
+
+{ The parser publishes import edges without per-use spans, so uses-clause
+  identifiers never appear as bound refs. For a unit move, rewrite them
+  lexically: any open, in-sync file with authored facts that resolved an
+  import of the old unit gets its uses-clause identifier tokens replaced.
+  Files that failed to resolve the old unit are left alone. }
+procedure CollectUsesClauseEdits(ASnap: TAnalysisSnapshot; const AOldName,
+  ANewName: string; AOldFileId: TFileId; AEdits: TList<TRenameEdit>;
+  ACancel: TCancelToken);
+var
+  FileIds: TList<TFileId>;
+  F, I, T: Int;
+  Syn: TFileSyntaxFacts;
+  Sem: TFileSemanticFacts;
+  ImportsOld, HasUnresolved, InUses: Boolean;
+  Tok: TSyntaxToken;
+  Edit: TRenameEdit;
+begin
+  FileIds := ASnap.GetAllFileIds();
+  try
+    for F := 0 to FileIds.Count - 1 do
+    begin
+      if (ACancel <> nil) and ACancel.IsCancelled() then
+        Exit;
+      if FileIds[F] = AOldFileId then
+        Continue;
+      Sem := ASnap.GetSemantics(FileIds[F]);
+      if (Sem = nil) or Sem.IsFromArtifactOnly then
+        Continue;
+      if not ASnap.IsFileOpen(FileIds[F]) or ASnap.IsSyncBroken(FileIds[F]) then
+        Continue;
+      Syn := ASnap.GetSyntax(FileIds[F]);
+      if Syn = nil then
+        Continue;
+      ImportsOld := False;
+      for I := 0 to Syn.UsesEdges.Count - 1 do
+      begin
+        if SameText(Syn.UsesEdges[I].UnitName, AOldName) then
+        begin
+          ImportsOld := True;
+          Break;
+        end;
+      end;
+      if not ImportsOld then
+        Continue;
+      { An import the resolver could not bind may name a different,
+        unresolvable unit: never rewrite it. }
+      HasUnresolved := False;
+      for I := 0 to Sem.Diagnostics.Count - 1 do
+      begin
+        if (Sem.Diagnostics[I].Code = 'unit-not-found') and
+          ContainsText(Sem.Diagnostics[I].Message, AOldName) then
+        begin
+          HasUnresolved := True;
+          Break;
+        end;
+      end;
+      if HasUnresolved then
+        Continue;
+      InUses := False;
+      for T := 0 to Syn.Tokens.Count - 1 do
+      begin
+        Tok := Syn.Tokens[T];
+        if Tok.FromEmbed then
+        begin
+          InUses := False;
+          Continue;
+        end;
+        if not InUses then
+        begin
+          if (Tok.Kind = stkKeyword) and SameText(Tok.Text, 'uses') then
+            InUses := True;
+        end
+        else if Tok.Kind = stkIdentifier then
+        begin
+          if SameText(Tok.Text, AOldName) then
+          begin
+            Edit.FileId := FileIds[F];
+            Edit.Span := Tok.Span;
+            Edit.NewText := ANewName;
+            AddMoveEditOnce(AEdits, Edit);
+          end;
+        end
+        else if (Tok.Kind = stkPunctuation) and (Tok.Text = ';') then
+          InUses := False
+        else if not ((Tok.Kind = stkPunctuation) and (Tok.Text = ',')) then
+          InUses := False;
+      end;
+    end;
+  finally
+    FileIds.Free();
+  end;
+end;
+
 function ComputeMoveEdits(ASnap: TAnalysisSnapshot; const AOldUri,
   ANewUri: string; AAllowPhysicalMove: Boolean; AExpectedRev: Int64;
   out AError: TMovesError; ACancel: TCancelToken): TList<TRenameEdit>;
@@ -453,7 +579,17 @@ begin
     Result.Clear();
   end
   else
+  begin
     AError := meNone;
+    { Bound refs cover the heading and use sites, but import identifiers
+      have no refs: rewrite resolved uses clauses lexically. }
+    if Target.Decl.Kind = sdkUnit then
+    begin
+      CollectUsesClauseEdits(ASnap, Target.Decl.Name, Target.NewUnitName,
+        Target.OldFileId, Result, ACancel);
+      SortMoveEdits(Result);
+    end;
+  end;
 end;
 
 function ApplyDidRenameFiles(AHost: TAnalysisHost; const AOldUri,
