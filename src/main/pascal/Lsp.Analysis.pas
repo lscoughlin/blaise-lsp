@@ -129,6 +129,10 @@ type
     function ApplyDocumentOpen(const AUri, ALanguageId: string; AVersion: Int64; const AText: string): TFileId;
     function ApplyDocumentClose(const AUri: string): Boolean;
     function ApplyDocumentSave(const AUri: string; AHasText: Boolean; const AText: string): Boolean;
+    { Server-mirror text update for an open document: replaces the buffer
+      (DidSave ignores text on open buffers) without analysing. The caller
+      re-analyses when the new text needs facts. }
+    function ApplyDocumentText(const AUri: string; AVersion: Int64; const AText: string): Boolean;
     { Mirror a server-side open/change notification: unknown URIs go
       through open (which analyses), known URIs save the current text and
       re-analyse. Safe to call without holding FLock. }
@@ -1162,6 +1166,18 @@ begin
   end;
 end;
 
+function TAnalysisHost.ApplyDocumentText(const AUri: string; AVersion: Int64;
+  const AText: string): Boolean;
+begin
+  FLock.Enter();
+  try
+    Inc(FRevision);
+    Result := FStore.ApplyServerText(AUri, AVersion, AText);
+  finally
+    FLock.Leave();
+  end;
+end;
+
 procedure TAnalysisHost.SyncServerDocument(const AUri, ALanguageId: string; AVersion: Int64; const AText: string);
 var
   Id: TFileId;
@@ -1176,7 +1192,10 @@ begin
     ApplyDocumentOpen(AUri, ALanguageId, AVersion, AText)
   else
   begin
-    ApplyDocumentSave(AUri, True, AText);
+    { Mirror the server buffer: DidSave deliberately ignores text on open
+      documents, so a save-shaped update would re-analyse stale text. }
+    if not ApplyDocumentText(AUri, AVersion, AText) then
+      Exit;
     FLock.Enter();
     try
       { Re-resolve the id: save and open share the id for a known URI. }

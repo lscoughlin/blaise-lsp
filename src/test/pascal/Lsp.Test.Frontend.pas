@@ -17,6 +17,7 @@ type
     procedure TestAnalyseFileSemantics_TwoInMemoryUnits;
     procedure TestAnalyseFileSemantics_InterfaceFingerprintChangesOnlyOnExportEdit;
     procedure TestAnalyseFileSemantics_CycleAndUnresolvedUses;
+    procedure TestAnalyseFileSemantics_PublishesTokenSpans;
   end;
 
 implementation
@@ -230,6 +231,85 @@ begin
     Facts := TLspFrontend.AnalyseFileSemantics(1, 'MissingUses.pas', MissingSrc, Context, Provider, 1, IdResolver);
     try
       AssertTrue('Should capture missing unit diagnostics', Facts.Diagnostics.Count > 0);
+    finally
+      Facts.Free();
+    end;
+  finally
+    Context.Free();
+    Provider.Free();
+  end;
+end;
+
+{ Semantic positions are re-attached to token byte spans so providers can
+  build ranges, edits and tokens from real analysis. A decl or ref whose
+  spelling sits at the reported position must resolve to that spelling. }
+procedure TTestLspFrontend.TestAnalyseFileSemantics_PublishesTokenSpans;
+var
+  Provider: TSnapshotSourceProvider;
+  LibSource: string;
+  Context: TCompilationContext;
+  Facts: TFileSemanticFacts;
+  IdResolver: TFileIdResolver;
+  I: Int;
+  HitDecl: Boolean;
+  HitRef: Boolean;
+  SpanText: string;
+begin
+  LibSource := 'unit LibA;' + #10 +
+               'interface' + #10 +
+               'type' + #10 +
+               '  TCalc = class' + #10 +
+               '  public' + #10 +
+               '    function Add(A, B: Integer): Integer;' + #10 +
+               '  end;' + #10 +
+               'implementation' + #10 +
+               'function TCalc.Add(A, B: Integer): Integer;' + #10 +
+               'begin' + #10 +
+               '  Result := A + B;' + #10 +
+               'end;' + #10 +
+               'end.';
+
+  Provider := TSnapshotSourceProvider.Create();
+  Context := TCompilationContext.Create();
+  try
+    Provider.SetOverlay('LibA.pas', LibSource);
+    Context.UnitPaths.Add('.');
+    Context.SourceDir := '.';
+    IdResolver := function(const AName: string): TFileId begin Result := 1; end;
+
+    Facts := TLspFrontend.AnalyseFileSemantics(1, 'LibA.pas', LibSource,
+      Context, Provider, 1, IdResolver);
+    try
+      AssertTrue('Sample should have decls', Facts.Decls.Count > 0);
+      HitDecl := False;
+      for I := 0 to Facts.Decls.Count - 1 do
+        if ByteSpanValid(Facts.Decls[I].NameSpan) and
+          (Facts.Decls[I].NameSpan.EndOffset > Facts.Decls[I].NameSpan.StartOffset) then
+        begin
+          SpanText := Copy(LibSource, Facts.Decls[I].NameSpan.StartOffset,
+            Facts.Decls[I].NameSpan.EndOffset - Facts.Decls[I].NameSpan.StartOffset);
+          if SameText(SpanText, Facts.Decls[I].Name) then
+          begin
+            HitDecl := True;
+            Break;
+          end;
+        end;
+      AssertTrue('A decl span resolves to its spelling', HitDecl);
+
+      HitRef := False;
+      for I := 0 to Facts.Refs.Count - 1 do
+        if ByteSpanValid(Facts.Refs[I].Span) and
+          (Facts.Refs[I].Span.EndOffset > Facts.Refs[I].Span.StartOffset) then
+        begin
+          SpanText := Copy(LibSource, Facts.Refs[I].Span.StartOffset,
+            Facts.Refs[I].Span.EndOffset - Facts.Refs[I].Span.StartOffset);
+          if SameText(SpanText, Facts.Refs[I].Name) then
+          begin
+            HitRef := True;
+            Break;
+          end;
+        end;
+      AssertTrue('A ref span resolves to its spelling', HitRef);
     finally
       Facts.Free();
     end;

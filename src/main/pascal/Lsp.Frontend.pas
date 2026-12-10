@@ -72,6 +72,134 @@ type
 
 implementation
 
+{ Token-start span bridge.
+
+  The semantic tooling layer records 1-based (Line, Col) positions that share
+  the syntax token coordinate system (the inspector matches them directly),
+  but no byte spans. Providers need spans for ranges, edits and tokens, so
+  the mapper re-attaches them here from a dedicated lexer pass over the root
+  source: a semantic position that starts exactly where a token starts adopts
+  that token's byte span. Positions with no token start keep a zero span,
+  which is today's behaviour, so the bridge can only add facts. }
+
+type
+  { One lexed token start on a source line. }
+  TLineToken = record
+    Col: Int;
+    Span: TByteSpan;
+    Text: string;
+  end;
+  TLineTokenList = TList<TLineToken>;
+  TLineTokenMap = TDictionary<Int, TLineTokenList>;
+
+procedure FreeLineTokenMap(AMap: TLineTokenMap);
+var
+  Keys: TList<Int>;
+  Key: Int;
+begin
+  if AMap = nil then
+    Exit;
+  Keys := AMap.Keys();
+  try
+    for Key in Keys do
+      AMap[Key].Free();
+  finally
+    Keys.Free();
+  end;
+  AMap.Free();
+end;
+
+{ Collects per-line token starts from a dedicated lexer pass. Semantic
+  positions share this coordinate system, but declaration positions mark the
+  declaration line rather than the name, so both exact (line, col) and
+  line-plus-spelling lookups are needed. }
+procedure CollectLineTokens(const ASource, AFilePath: string;
+  ADefines: TStringList; AProvider: ISourceProvider;
+  AMap: TLineTokenMap);
+var
+  TokLexer: TLexer;
+  LTok: TToken;
+  Line: TLineTokenList;
+  Tok: TLineToken;
+begin
+  TokLexer := TLexer.Create(ASource, AFilePath);
+  try
+    TokLexer.ToolingMode := True;
+    TokLexer.SourceProvider := AProvider;
+    if ADefines <> nil then
+      TokLexer.ApplyDefines(ADefines);
+    try
+      repeat
+        LTok := TokLexer.Next();
+        if (LTok.Line >= 1) and (LTok.Col >= 1) and
+          (LTok.ByteEnd > LTok.ByteStart) then
+        begin
+          if not AMap.TryGetValue(LTok.Line, Line) then
+          begin
+            Line := TLineTokenList.Create();
+            AMap.Add(LTok.Line, Line);
+          end;
+          Tok.Col := LTok.Col;
+          Tok.Span := MakeByteSpan(LTok.ByteStart, LTok.ByteEnd);
+          Tok.Text := LTok.Value;
+          Line.Add(Tok);
+        end;
+      until LTok.Kind = tkEOF;
+    except
+      { A lexer failure on broken input leaves whatever was collected;
+        facts without a token keep zero spans. }
+    end;
+  finally
+    TokLexer.Free();
+  end;
+end;
+
+{ True when a token on ALine starts at ACol with spelling AName
+  (empty AName matches any token, used for diagnostics). }
+function FindTokenSpan(AMap: TLineTokenMap;
+  ALine, ACol: Int; const AName: string; out ASpan: TByteSpan): Boolean;
+var
+  Line: TLineTokenList;
+  I: Int;
+begin
+  Result := False;
+  ASpan := MakeByteSpan(0, 0);
+  if (AMap = nil) or (ALine < 1) or (ACol < 1) then
+    Exit;
+  if not AMap.TryGetValue(ALine, Line) then
+    Exit;
+  for I := 0 to Line.Count - 1 do
+    if (Line[I].Col = ACol) and
+      ((AName = '') or SameText(Line[I].Text, AName)) then
+    begin
+      ASpan := Line[I].Span;
+      Exit(True);
+    end;
+end;
+
+{ True when a token on ALine spells AName: the declaration-name lookup.
+  Declaration positions mark the declaration line, so the first same-line
+  token with the declared spelling wins. }
+function FindDeclSpan(AMap: TLineTokenMap;
+  ALine: Int; const AName: string; out ASpan: TByteSpan): Boolean;
+var
+  Line: TLineTokenList;
+  I: Int;
+begin
+  Result := False;
+  ASpan := MakeByteSpan(0, 0);
+  if (AMap = nil) or (ALine < 1) or (AName = '') then
+    Exit;
+  if not AMap.TryGetValue(ALine, Line) then
+    Exit;
+  for I := 0 to Line.Count - 1 do
+    if SameText(Line[I].Text, AName) then
+    begin
+      ASpan := Line[I].Span;
+      Exit(True);
+    end;
+end;
+
 { TSnapshotSourceProvider }
 
 constructor TSnapshotSourceProvider.Create;
@@ -705,6 +833,8 @@ var
   CtxId: string;
   UnitNm: string;
   Deps: TObjectList;
+  TokenStarts: TLineTokenMap;
+  FoundSpan: TByteSpan;
 begin
   FLock.Enter();
   try
@@ -829,6 +959,17 @@ begin
         end;
       end;
 
+      { Re-attach byte spans to semantic facts from the token starts.
+        Facts whose position matches no token keep zero spans. }
+      TokenStarts := TLineTokenMap.Create();
+      try
+        if AContext <> nil then
+          CollectLineTokens(ASource, AFilePath, AContext.Defines, AProvider,
+            TokenStarts)
+        else
+          CollectLineTokens(ASource, AFilePath, nil, AProvider,
+            TokenStarts);
+
       for I := 0 to ToolingFacts.Decls.Count - 1 do
       begin
         RawDecl := ToolingFacts.Decls[I];
@@ -857,6 +998,24 @@ begin
         Decl.IsFromArtifactOnly := False;
         Decl.Span := MakeByteSpan(0, 0);
         Decl.NameSpan := MakeByteSpan(0, 0);
+        if FindDeclSpan(TokenStarts, RawDecl.Line,
+          RawDecl.Name, FoundSpan) then
+        begin
+          Decl.NameSpan := FoundSpan;
+          { Routine extents are not name spans: scope visibility and rank
+            test containment against the routine body, which the tooling
+            facts do not publish yet (AST nodes carry NameStart/NameEnd;
+            wiring them through is compiler-side follow-up). Publishing a
+            name span as the routine extent would wrongly hide its locals,
+            so routine spans stay zero — the pre-bridge behaviour. }
+          case RawDecl.Kind of
+            tdkProcedure, tdkFunction, tdkMethod, tdkConstructor,
+            tdkDestructor, tdkOperator:
+              ;
+          else
+            Decl.Span := FoundSpan;
+          end;
+        end;
         Decl.Line := RawDecl.Line;
         Decl.Col := RawDecl.Col;
         Decl.ImplDeclKey := RawDecl.ImplDeclKey;
@@ -882,6 +1041,9 @@ begin
         Ref.ChosenOverloadKey := RawRef.ChosenOverloadKey;
         Ref.Kind := ConvertRefKind(RawRef.Kind);
         Ref.Span := MakeByteSpan(0, 0);
+        if FindTokenSpan(TokenStarts, RawRef.Line, RawRef.Col,
+          RawRef.Name, FoundSpan) then
+          Ref.Span := FoundSpan;
         Ref.Line := RawRef.Line;
         Ref.Col := RawRef.Col;
         Ref.IsVirtualCall := RawRef.IsVirtualCall;
@@ -926,8 +1088,15 @@ begin
         else
           Diag.Severity := 3;
         Diag.Span := MakeByteSpan(0, 0);
+        if FindTokenSpan(TokenStarts, RawDiag.Line, RawDiag.Col,
+          '', FoundSpan) then
+          Diag.Span := FoundSpan;
         Diag.Code := RawDiag.Code;
         Result.Diagnostics.Add(Diag);
+      end;
+
+      finally
+        FreeLineTokenMap(TokenStarts);
       end;
 
       Result.ComputeInterfaceFingerprint();

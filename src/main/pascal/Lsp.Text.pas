@@ -97,6 +97,11 @@ type
     function DidOpen(const AUri, ALanguageId: string; AVersion: Int64; const AText: string): TFileId;
     function DidChange(const AUri: string; AVersion: Int64; const AEdits: array of TTextContentChange; AEncoding: TPositionEncoding; out AError: string): Boolean;
     function DidSave(const AUri: string; AHasText: Boolean; const AText: string): Boolean;
+    { Authoritative full-text mirror for an open document: the caller has
+      already applied the server's edit list to its own store and passes the
+      resulting text. Unlike DidSave (where an open buffer is authoritative
+      and the payload is ignored), this replaces the text and version. }
+    function ApplyServerText(const AUri: string; AVersion: Int64; const AText: string): Boolean;
     function DidClose(const AUri: string): Boolean;
     
     procedure OnDiskChanged(const APath: string);
@@ -936,6 +941,26 @@ begin
       Doc.UpdateLineIndex();
     end;
   end;
+  Result := True;
+end;
+
+function TDocumentStore.ApplyServerText(const AUri: string; AVersion: Int64;
+  const AText: string): Boolean;
+var
+  FileId: TFileId;
+  Doc: TDocumentRecord;
+begin
+  FileId := FindByUri(AUri);
+  if FileId = 0 then
+    Exit(False);
+  Doc := GetDocument(FileId);
+  if (Doc = nil) or not Doc.IsOpen then
+    Exit(False);
+  Doc.FText := AText;
+  Doc.FVersion := AVersion;
+  Doc.FSyncBroken := False;
+  Doc.FSyncError := '';
+  Doc.UpdateLineIndex();
   Result := True;
 end;
 

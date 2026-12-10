@@ -27,7 +27,8 @@ uses
 
 type
   { Notification hook for coordinator-owned server wiring (host sync,
-    snapshot refresh). Invoked after fan-out. }
+    snapshot refresh). Invoked before fan-out so notification-time readers
+    see fresh facts. }
   TServerNotification = reference to procedure(AFileId: TFileId; AServer: TObject);
 
   TIdeCompositeHandler = class(TObject, ILspRequestHandler)
@@ -183,10 +184,12 @@ procedure TIdeCompositeHandler.OnDocumentChanged(AFileId: TFileId;
 var
   I: Int;
 begin
-  for I := 0 to FHandlers.Count - 1 do
-    FHandlers[I].OnDocumentChanged(AFileId, AServer);
+  { Host sync runs before fan-out so leaves that read during notification
+    (diagnostic push) see the new text, not the previous snapshot. }
   if Assigned(OnNotified) then
     OnNotified(AFileId, AServer);
+  for I := 0 to FHandlers.Count - 1 do
+    FHandlers[I].OnDocumentChanged(AFileId, AServer);
 end;
 
 procedure TIdeCompositeHandler.OnDocumentClosed(AFileId: TFileId;
