@@ -37,6 +37,8 @@ type
     function DetectInterfaceCycle(const AStartUnit: string; out ACyclePath: string): Boolean;
     function GetDirectDependents(const AUnitName: string): TStringList;
     function GetTransitiveDependents(const AUnitName: string): TStringList;
+    { File id that last provided AUnitName (keys are upper-cased), or 0. }
+    function FindFileId(const AUnitName: string): TFileId;
     function ResolveUnitFile(const AUnitName: string; AContext: TCompilationContext;
       const AOverlays: TDictionary<string, string>; out ASourcePath, AObjectPath: string): Boolean;
   end;
@@ -105,6 +107,7 @@ type
     FUnitGraph: TUnitGraph;
     FSyntaxCache: TDictionary<string, TFileSyntaxFacts>;
     FSemanticCache: TDictionary<string, TSemanticCacheEntry>; { Key: ContextId + ':' + FileId }
+    FReanalyseVisited: TList<TFileId>; { cycle guard for dependent reanalysis }
     FLastReanalysedCount: Int;
     FTotalSyntaxParses: Int;
     FTotalSemanticAnalyses: Int;
@@ -114,6 +117,9 @@ type
     function BuildSyntaxKey(AFileId: TFileId; ATextRev: Int64; const AConfigHash: string): string;
     function BuildSemanticKey(const AContextId: string; AFileId: TFileId): string;
     procedure AnalyseDocumentLocked(AFileId: TFileId);
+    { Re-analyses transitive dependents after an interface change.
+      Caller must hold FLock. FReanalyseVisited guards import cycles. }
+    procedure ReanalyseDependentsLocked(ADependents: TStringList);
   public
     constructor Create(AFrontend: IAnalysisFrontend = nil);
     destructor Destroy; override;
@@ -359,6 +365,12 @@ begin
   finally
     KeyList.Free();
   end;
+end;
+
+function TUnitGraph.FindFileId(const AUnitName: string): TFileId;
+begin
+  if not FUnitToFileId.TryGetValue(UpperCase(AUnitName), Result) then
+    Result := 0;
 end;
 
 function TUnitGraph.GetTransitiveDependents(const AUnitName: string): TStringList;
@@ -890,6 +902,7 @@ begin
   FTotalSemanticAnalyses := 0;
   FCacheHitCount := 0;
   FMaxClosedFileCache := 256;
+  FReanalyseVisited := nil;
 end;
 
 destructor TAnalysisHost.Destroy;
@@ -920,6 +933,11 @@ begin
     FUnitGraph.Free();
     FProjectGraph.Free();
     FStore.Free();
+    if FReanalyseVisited <> nil then
+    begin
+      FReanalyseVisited.Free();
+      FReanalyseVisited := nil;
+    end;
   finally
     FLock.Leave();
     FLock.Free();
@@ -937,6 +955,41 @@ begin
   Result := AContextId + ':' + IntToStr(AFileId);
 end;
 
+procedure TAnalysisHost.ReanalyseDependentsLocked(ADependents: TStringList);
+var
+  I: Int;
+  DepFileId: TFileId;
+  OwnsVisited: Boolean;
+  SavedCount: Int;
+begin
+  if (ADependents = nil) or (ADependents.Count = 0) then
+    Exit;
+  OwnsVisited := FReanalyseVisited = nil;
+  if OwnsVisited then
+    FReanalyseVisited := TList<TFileId>.Create();
+  try
+    SavedCount := FLastReanalysedCount;
+    for I := 0 to ADependents.Count - 1 do
+    begin
+      DepFileId := FUnitGraph.FindFileId(ADependents[I]);
+      if (DepFileId <= 0) or (FReanalyseVisited.IndexOf(DepFileId) >= 0) then
+        Continue;
+      FReanalyseVisited.Add(DepFileId);
+      AnalyseDocumentLocked(DepFileId);
+      { A nested interface change assigns its own subtree count; the top
+        operation already counted every transitive dependent. }
+      if FLastReanalysedCount < SavedCount then
+        FLastReanalysedCount := SavedCount;
+    end;
+  finally
+    if OwnsVisited then
+    begin
+      FReanalyseVisited.Free();
+      FReanalyseVisited := nil;
+    end;
+  end;
+end;
+
 { Parse and analyse one open document, refreshing caches, fingerprints and
   the unit graph. Caller must hold FLock. Shared by open (initial facts) and
   change (incremental reanalysis). }
@@ -945,7 +998,7 @@ var
   Doc: TDocumentRecord;
   Context: TCompilationContext;
   Ambiguous: Boolean;
-  Syntax: TFileSyntaxFacts;
+  Syntax, OldSyntax: TFileSyntaxFacts;
   SemKey: string;
   OldEntry: TSemanticCacheEntry;
   NewFacts: TFileSemanticFacts;
@@ -973,6 +1026,9 @@ begin
         
         if Syntax <> nil then
         begin
+          if FSyntaxCache.TryGetValue(BuildSyntaxKey(AFileId, Doc.Version,
+            'default'), OldSyntax) then
+            OldSyntax.Free();
           FSyntaxCache[BuildSyntaxKey(AFileId, Doc.Version, 'default')] := Syntax;
           FUnitGraph.AddUnitEdges(Syntax.ModuleName, AFileId, Syntax.UsesEdges);
         end;
@@ -1015,16 +1071,19 @@ begin
             end
             else
             begin
-              { Interface edit: invalidate dependents }
-              FLastReanalysedCount := 1; { + dependents }
+              { Interface edit: re-analyse transitive dependents so their
+                facts (and diagnostics) reflect the new interface. The own
+                entry lands first so a dependency cycle re-meets the fresh
+                fingerprint instead of looping. }
+              OldEntry.Free();
+              FSemanticCache[SemKey] := TSemanticCacheEntry.Create(Doc.Version, '', NewFacts.InterfaceFingerprint, NewFacts);
               Dependents := FUnitGraph.GetTransitiveDependents(NewFacts.UnitName);
               try
                 FLastReanalysedCount := 1 + Dependents.Count;
+                ReanalyseDependentsLocked(Dependents);
               finally
                 Dependents.Free();
               end;
-              OldEntry.Free();
-              FSemanticCache[SemKey] := TSemanticCacheEntry.Create(Doc.Version, '', NewFacts.InterfaceFingerprint, NewFacts);
             end;
           end
           else
@@ -1153,16 +1212,40 @@ var
   SyntaxCopy: TDictionary<TFileId, TFileSyntaxFacts>;
   SemCopy: TDictionary<string, TFileSemanticFacts>;
   CacheKeys: TList<string>;
-  SKey: string;
+  SynKeys: TList<string>;
+  SKey, SynKey: string;
   Entry: TSemanticCacheEntry;
+  SynFacts, ExistingSyn: TFileSyntaxFacts;
 begin
   FLock.Enter();
   try
     SyntaxCopy := TDictionary<TFileId, TFileSyntaxFacts>.Create();
     SemCopy := TDictionary<string, TFileSemanticFacts>.Create();
 
-    { Syntax facts stay in the document store for this slice; the snapshot
-      shares the live syntax references. Semantic facts are copied by key. }
+    { The snapshot shares the live syntax references (the host owns them;
+      the snapshot never frees). Keys carry text revisions, so the newest
+      parse per file wins deterministically. }
+    SynKeys := FSyntaxCache.Keys();
+    try
+      for SynKey in SynKeys do
+      begin
+        SynFacts := FSyntaxCache[SynKey];
+        if SynFacts = nil then
+          Continue;
+        if SyntaxCopy.TryGetValue(SynFacts.FileId, ExistingSyn) then
+        begin
+          if (ExistingSyn = nil) or
+            (SynFacts.TextRevision > ExistingSyn.TextRevision) then
+            SyntaxCopy[SynFacts.FileId] := SynFacts;
+        end
+        else
+          SyntaxCopy[SynFacts.FileId] := SynFacts;
+      end;
+    finally
+      SynKeys.Free();
+    end;
+
+    { Semantic facts are copied by key. }
     CacheKeys := FSemanticCache.Keys();
     try
       for SKey in CacheKeys do
