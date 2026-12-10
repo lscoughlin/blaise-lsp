@@ -498,7 +498,7 @@ begin
       for I := 0 to Sem.Diagnostics.Count - 1 do
       begin
         if (Sem.Diagnostics[I].Code = 'unit-not-found') and
-          ContainsText(Sem.Diagnostics[I].Message, AOldName) then
+          (Pos(UpperCase(AOldName), UpperCase(Sem.Diagnostics[I].Message)) > 0) then
         begin
           HasUnresolved := True;
           Break;
