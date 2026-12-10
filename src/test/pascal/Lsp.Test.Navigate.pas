@@ -18,7 +18,7 @@ uses
   blaise.testing,
   Json.Types, Json.Parser,
   Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server, Lsp.Facts, Lsp.Analysis,
-  Lsp.Project, Lsp.Ide.Navigate;
+  Lsp.Project, Lsp.Frontend, Lsp.Ide.Navigate;
 
 const
   NAV_LIB_TEXT =
@@ -112,6 +112,8 @@ type
     procedure TestUnknownBinding_YieldsNoLocation;
     procedure TestOffsetWithoutReference_IsEmpty;
     procedure TestCapabilitiesAdvertiseFourProviders;
+    procedure TestRealFrontendCrossFileDefinition_ReachesBody;
+    procedure TestRealFrontendOverloadedCrossFileDefinition_ReachesBody;
     procedure TestAdapterDefinition_LocationLink;
     procedure TestAdapterDefinition_LocationFallback;
     procedure TestTranscriptDefinition_LocationLink;
@@ -888,6 +890,187 @@ begin
   finally
     Host.Free();
     Frontend.Free();
+  end;
+end;
+
+{ ------------------------- real-frontend cross-file tests ------------------------- }
+
+const
+  { Single-routine library: the minimal bound cross-file call. }
+  REALNAV_LIB_TEXT =
+    'unit NavLib;'#10 +
+    ''#10 +
+    'interface'#10 +
+    ''#10 +
+    'procedure PaintShape(Count: Int);'#10 +
+    ''#10 +
+    'implementation'#10 +
+    ''#10 +
+    'procedure PaintShape(Count: Int);'#10 +
+    'begin'#10 +
+    'end;'#10 +
+    ''#10 +
+    'end.';
+  REALNAV_APP_TEXT =
+    'program NavApp;'#10 +
+    ''#10 +
+    'uses NavLib;'#10 +
+    ''#10 +
+    'begin'#10 +
+    '  PaintShape(1);'#10 +
+    'end.';
+  { Overloaded library: the call binds through overload choice. }
+  REALNAV_OLIB_TEXT =
+    'unit NavOLib;'#10 +
+    ''#10 +
+    'interface'#10 +
+    ''#10 +
+    'procedure PaintShape(Count: Int); overload;'#10 +
+    'procedure PaintShape(Count: Int; Name: string); overload;'#10 +
+    ''#10 +
+    'implementation'#10 +
+    ''#10 +
+    'procedure PaintShape(Count: Int);'#10 +
+    'begin'#10 +
+    'end;'#10 +
+    ''#10 +
+    'procedure PaintShape(Count: Int; Name: string);'#10 +
+    'begin'#10 +
+    'end;'#10 +
+    ''#10 +
+    'end.';
+  REALNAV_OAPP_TEXT =
+    'program NavOApp;'#10 +
+    ''#10 +
+    'uses NavOLib;'#10 +
+    ''#10 +
+    'begin'#10 +
+    '  PaintShape(1);'#10 +
+    'end.';
+
+{ Analyses ALibText/ALibName + AAppText/AAppName with the real compiler
+  frontend and pins both fact sets in one snapshot. The caller owns the
+  snapshot and both maps; the snapshot borrows the facts. }
+procedure BuildRealNavSnapshot(const ALibName, ALibText, AAppName,
+  AAppText: string; ALibId, AAppId: TFileId;
+  out ASnap: TAnalysisSnapshot;
+  out ASemMap: TDictionary<string, TFileSemanticFacts>;
+  out ASynMap: TDictionary<TFileId, TFileSyntaxFacts>;
+  out ALibFacts, AAppFacts: TFileSemanticFacts);
+var
+  Provider: TSnapshotSourceProvider;
+  Context: TCompilationContext;
+  Resolver: TFileIdResolver;
+  LibFile, AppFile: string;
+begin
+  LibFile := ALibName + '.pas';
+  AppFile := AAppName + '.pas';
+  Provider := TSnapshotSourceProvider.Create();
+  Context := TCompilationContext.Create();
+  try
+    Provider.SetOverlay(LibFile, ALibText);
+    Provider.SetOverlay(AppFile, AAppText);
+    Context.UnitPaths.Add('.');
+    Context.SourceDir := '.';
+    Resolver := function(const APath: string): TFileId
+    begin
+      if (Pos('NavLib', APath) >= 0) or (Pos('NavOLib', APath) >= 0) then
+        Result := 10
+      else
+        Result := 20;
+    end;
+    ALibFacts := TLspFrontend.AnalyseFileSemantics(ALibId, LibFile, ALibText,
+      Context, Provider, 1, Resolver);
+    AAppFacts := TLspFrontend.AnalyseFileSemantics(AAppId, AppFile, AAppText,
+      Context, Provider, 2, Resolver);
+  finally
+    Context.Free();
+    Provider.Free();
+  end;
+  ASynMap := TDictionary<TFileId, TFileSyntaxFacts>.Create();
+  ASemMap := TDictionary<string, TFileSemanticFacts>.Create();
+  ASemMap.Add('test:' + IntToStr(ALibId), ALibFacts);
+  ASemMap.Add('test:' + IntToStr(AAppId), AAppFacts);
+  ASnap := TAnalysisSnapshot.Create(1, nil, nil, nil, ASynMap, ASemMap);
+end;
+
+procedure TTestLspNavigate.TestRealFrontendCrossFileDefinition_ReachesBody;
+var
+  Snap: TAnalysisSnapshot;
+  SemMap: TDictionary<string, TFileSemanticFacts>;
+  SynMap: TDictionary<TFileId, TFileSyntaxFacts>;
+  LibFacts, AppFacts: TFileSemanticFacts;
+  Off: Int;
+  Ref: TSemanticRef;
+  Decl: TSemanticDecl;
+  Targets: TList<TNavigateTarget>;
+begin
+  BuildRealNavSnapshot('NavLib', REALNAV_LIB_TEXT, 'NavApp', REALNAV_APP_TEXT,
+    10, 20, Snap, SemMap, SynMap, LibFacts, AppFacts);
+  try
+    Off := ScanFor(REALNAV_APP_TEXT, 'PaintShape(1)', 0);
+    AssertTrue('call site found', Off >= 0);
+    AssertTrue('reference covers the call name',
+      FindRefAtOffset(AppFacts, Off + 2, Ref));
+    AssertTrue('call is bound', (Ref.Kind = srkCall) and
+      (Ref.TargetDeclKey <> ''));
+    AssertEquals('overload choice agrees with the bound target',
+      Ref.TargetDeclKey, Ref.ChosenOverloadKey);
+    AssertTrue('snapshot resolves the bound target',
+      Snap.FindDeclByKey(Ref.TargetDeclKey, Decl));
+    Targets := NavigateInSnapshot(Snap, 20, Off + 2, navDefinition);
+    try
+      AssertEquals('definition yields one target', Int64(1), Int64(Targets.Count));
+      AssertEquals('definition lands in the library file', Int64(10),
+        Int64(Targets[0].FileId));
+    finally
+      Targets.Free();
+    end;
+  finally
+    Snap.Free();
+    SemMap.Free();
+    SynMap.Free();
+    LibFacts.Free();
+    AppFacts.Free();
+  end;
+end;
+
+procedure TTestLspNavigate.TestRealFrontendOverloadedCrossFileDefinition_ReachesBody;
+var
+  Snap: TAnalysisSnapshot;
+  SemMap: TDictionary<string, TFileSemanticFacts>;
+  SynMap: TDictionary<TFileId, TFileSyntaxFacts>;
+  LibFacts, AppFacts: TFileSemanticFacts;
+  Off: Int;
+  Ref: TSemanticRef;
+  Decl: TSemanticDecl;
+  Targets: TList<TNavigateTarget>;
+begin
+  BuildRealNavSnapshot('NavOLib', REALNAV_OLIB_TEXT, 'NavOApp',
+    REALNAV_OAPP_TEXT, 10, 20, Snap, SemMap, SynMap, LibFacts, AppFacts);
+  try
+    Off := ScanFor(REALNAV_OAPP_TEXT, 'PaintShape(1)', 0);
+    AssertTrue('call site found', Off >= 0);
+    AssertTrue('reference covers the call name',
+      FindRefAtOffset(AppFacts, Off + 2, Ref));
+    AssertTrue('call is bound', (Ref.Kind = srkCall) and
+      (Ref.TargetDeclKey <> ''));
+    AssertTrue('snapshot resolves the chosen overload',
+      Snap.FindDeclByKey(Ref.ChosenOverloadKey, Decl));
+    Targets := NavigateInSnapshot(Snap, 20, Off + 2, navDefinition);
+    try
+      AssertEquals('definition yields one target', Int64(1), Int64(Targets.Count));
+      AssertEquals('definition lands in the library file', Int64(10),
+        Int64(Targets[0].FileId));
+    finally
+      Targets.Free();
+    end;
+  finally
+    Snap.Free();
+    SemMap.Free();
+    SynMap.Free();
+    LibFacts.Free();
+    AppFacts.Free();
   end;
 end;
 
