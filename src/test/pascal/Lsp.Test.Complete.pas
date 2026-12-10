@@ -310,6 +310,8 @@ end;
 
 function TTestLspComplete.TryReadFixture(const AName: string;
   out AText: string): Boolean;
+var
+  ExeDir: string;
 begin
   Result := False;
   AText := '';
@@ -319,6 +321,14 @@ begin
     AText) then
     Exit(True);
   if TryReadPath('test-resources/complete/' + AName, AText) then
+    Exit(True);
+  { pasbuild runs the runner from the target directory, so no CWD-relative
+    path resolves there: fall back to the executable location, which is
+    <root>/target/TestRunner in every checkout layout. }
+  ExeDir := ExtractFilePath(ParamStr(0));
+  if (ExeDir <> '') and
+    TryReadPath(ExeDir + '../src/test/resources/complete/' + AName,
+      AText) then
     Exit(True);
 end;
 
