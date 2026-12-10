@@ -470,7 +470,10 @@ begin
   Result := False;
   ANewFileId := 0;
   if (AHost = nil) or (AOldUri = '') or (ANewUri = '') then
+  begin
+    WriteLn(StdErr, '[applyRename] bad args');
     Exit;
+  end;
   if AOldUri = ANewUri then
     Exit;
   { Read the old buffer text from a fresh snapshot, then carry it onto
@@ -495,15 +498,26 @@ begin
       FileIds.Free();
     end;
     if not Found then
+    begin
+      WriteLn(StdErr, '[applyRename] old uri not in snapshot');
       Exit;
+    end;
     if not Snap.GetFileText(OldFileId, Text) then
+    begin
+      WriteLn(StdErr, '[applyRename] no text for old file');
       Exit;
+    end;
   finally
     Snap.Free();
   end;
+  WriteLn(StdErr, '[applyRename] carrying ' + IntToStr(Length(Text)) + ' bytes');
   if not AHost.ApplyDocumentClose(AOldUri) then
+  begin
+    WriteLn(StdErr, '[applyRename] host close failed');
     Exit;
+  end;
   ANewFileId := AHost.ApplyDocumentOpen(ANewUri, ALanguageId, AVersion, Text);
+  WriteLn(StdErr, '[applyRename] host open new id = ' + IntToStr(ANewFileId));
   Result := ANewFileId > 0;
 end;
 
