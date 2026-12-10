@@ -215,6 +215,7 @@ type
     constructor Create(AFileId: TFileId; const AUnitName, AContextId: string; ARev: Int64);
     destructor Destroy; override;
     function FindDeclByKey(const AKey: string; out ADecl: TSemanticDecl): Boolean;
+    procedure ComputeInterfaceFingerprint;
   end;
 
 implementation
@@ -295,6 +296,24 @@ begin
       Exit(True);
     end;
   end;
+end;
+
+{ Fingerprint of the exported interface: declaration keys, signatures and
+  kinds for interface-section decls. A private body edit leaves it unchanged
+  so dependents stay reusable; an export edit changes it. }
+procedure TFileSemanticFacts.ComputeInterfaceFingerprint;
+var
+  I: Int;
+  Payload: string;
+begin
+  Payload := UnitName + #1 + ContextId + #1;
+  for I := 0 to Decls.Count - 1 do
+  begin
+    if Decls[I].IsInterfaceSection then
+      Payload := Payload + Decls[I].DeclKey + #2 + Decls[I].Signature + #2 +
+        IntToStr(Ord(Decls[I].Kind)) + #1;
+  end;
+  InterfaceFingerprint := IntToStr(GCHashOf(Payload)) + '.' + IntToStr(Length(Payload));
 end;
 
 end.

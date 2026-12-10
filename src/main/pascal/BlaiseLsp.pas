@@ -2,7 +2,8 @@ program BlaiseLsp;
 
 uses
   SysUtils, Classes, Streams,
-  Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server, Lsp.Ide.Outline;
+  Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server, Lsp.Ide.Outline,
+  Lsp.Analysis, Lsp.Frontend;
 
 procedure PrintUsage;
 begin

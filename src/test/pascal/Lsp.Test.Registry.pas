@@ -9,7 +9,9 @@ uses
   Lsp.Test.Project,
   Lsp.Test.Server,
   Lsp.Test.TestClient,
-  Lsp.Test.Outline;
+  Lsp.Test.Outline,
+  Lsp.Test.Analysis,
+  Lsp.Test.Frontend;
 
 implementation
 
