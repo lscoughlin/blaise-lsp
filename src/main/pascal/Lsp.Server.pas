@@ -783,11 +783,12 @@ var
   ParamsObj: TJSONObject;
   DiagObj: TJSONObject;
   RangeObj: TJSONObject;
+  StartObj: TJSONObject;
+  EndObj: TJSONObject;
   I, J: Int;
   Range: TLspRange;
   RelatedArr: TJSONArray;
   RelObj: TJSONObject;
-  RelRangeObj: TJSONObject;
   SourceStr: string;
   CodeStr: string;
   NotificationJson: string;
@@ -822,17 +823,16 @@ begin
       end;
 
       RangeObj := TJSONObject.Create();
-      begin
-        var StartObj := TJSONObject.Create();
-        StartObj.Add('line', Int64(Range.StartPos.Line));
-        StartObj.Add('character', Int64(Range.StartPos.Character));
-        RangeObj.Add('start', StartObj);
+      StartObj := TJSONObject.Create();
+      StartObj.Add('line', Int64(Range.StartPos.Line));
+      StartObj.Add('character', Int64(Range.StartPos.Character));
+      RangeObj.Add('start', StartObj);
 
-        var EndObj := TJSONObject.Create();
-        EndObj.Add('line', Int64(Range.EndPos.Line));
-        EndObj.Add('character', Int64(Range.EndPos.Character));
-        RangeObj.Add('end', EndObj);
-      end;
+      EndObj := TJSONObject.Create();
+      EndObj.Add('line', Int64(Range.EndPos.Line));
+      EndObj.Add('character', Int64(Range.EndPos.Character));
+      RangeObj.Add('end', EndObj);
+
       DiagObj.Add('range', RangeObj);
       DiagObj.Add('severity', Int64(ADiags[I].Severity));
 
