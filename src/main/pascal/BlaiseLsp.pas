@@ -61,6 +61,15 @@ begin
           Assembly.WireNavigate();
           Assembly.WireOccurrences();
           Assembly.WireDiagnostics();
+          Assembly.WireSymbols();
+          Assembly.WireHierarchy();
+          Assembly.WireRegions();
+          Assembly.WireTokens();
+          Assembly.WireHints();
+          Assembly.WireRename();
+          Assembly.WireActions();
+          Assembly.WireFormat();
+          Assembly.WireLinks();
           WriteLn(StdErr, 'blaise-lsp server starting on stdio...');
           ExitCode := Server.Run();
           WriteLn(StdErr, 'blaise-lsp server exited with code ' + IntToStr(ExitCode));

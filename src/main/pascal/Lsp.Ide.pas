@@ -20,7 +20,10 @@ uses
   Lsp.Types, Lsp.Server, Lsp.Analysis, Lsp.Frontend, Lsp.Facts, Lsp.Project,
   Lsp.Text,
   Lsp.Ide.Outline, Lsp.Ide.Inspect, Lsp.Ide.Complete, Lsp.Ide.Navigate,
-  Lsp.Ide.Occurrences, Lsp.Protocol.Diagnostics;
+  Lsp.Ide.Occurrences, Lsp.Protocol.Diagnostics,
+  Lsp.Ide.Symbols, Lsp.Ide.Hierarchy, Lsp.Ide.Regions, Lsp.Ide.Tokens,
+  Lsp.Ide.Hints, Lsp.Ide.Rename, Lsp.Protocol.Actions, Lsp.Ide.Format,
+  Lsp.Ide.Links;
 
 type
   { Notification hook for coordinator-owned server wiring (host sync,
@@ -96,6 +99,15 @@ type
     FNavigate: TNavigateHandler;
     FOccurrences: TOccurrencesHandler;
     FDiagnostics: TDiagnosticsHandler;
+    FSymbols: TSymbolsHandler;
+    FHierarchy: THierarchyHandler;
+    FRegions: TRegionsHandler;
+    FTokens: TTokensHandler;
+    FHints: THintsHandler;
+    FRename: TRenameHandler;
+    FActions: TActionsHandler;
+    FFormat: TFormatHandler;
+    FLinks: TLinksHandler;
     procedure SyncDocument(AFileId: TFileId; AServer: TObject);
     procedure CloseDocument(AFileId: TFileId; AServer: TObject);
   public
@@ -106,6 +118,15 @@ type
     procedure WireNavigate;
     procedure WireOccurrences;
     procedure WireDiagnostics;
+    procedure WireSymbols;
+    procedure WireHierarchy;
+    procedure WireRegions;
+    procedure WireTokens;
+    procedure WireHints;
+    procedure WireRename;
+    procedure WireActions;
+    procedure WireFormat;
+    procedure WireLinks;
     property Host: TAnalysisHost read FHost;
     property Composite: TIdeCompositeHandler read FComposite;
   end;
@@ -349,6 +370,15 @@ begin
   FNavigate := nil;
   FOccurrences := nil;
   FDiagnostics := nil;
+  FSymbols := nil;
+  FHierarchy := nil;
+  FRegions := nil;
+  FTokens := nil;
+  FHints := nil;
+  FRename := nil;
+  FActions := nil;
+  FFormat := nil;
+  FLinks := nil;
 end;
 
 destructor TServerAssembly.Destroy;
@@ -359,6 +389,15 @@ begin
   FInspect.Free();
   FOutline.Free();
   FDiagnostics.Free();
+  FSymbols.Free();
+  FHierarchy.Free();
+  FRegions.Free();
+  FTokens.Free();
+  FHints.Free();
+  FRename.Free();
+  FActions.Free();
+  FFormat.Free();
+  FLinks.Free();
   FComposite.Free();
   FProvider.Free();
   FHost.Free();
@@ -379,8 +418,22 @@ begin
     Exit;
   FHost.SyncServerDocument(Doc.Uri, Doc.LanguageId, Doc.Version, Doc.Text);
   FProvider.Invalidate();
+  { Pinned-snapshot leaves rebind to the refreshed snapshot; the host
+    revision only moves when analysis actually re-ran. }
   if FOccurrences <> nil then
     FOccurrences.Snapshot := FProvider.CurrentSnapshot();
+  if FSymbols <> nil then
+    FSymbols.Snapshot := FProvider.CurrentSnapshot();
+  if FHierarchy <> nil then
+    FHierarchy.Snapshot := FProvider.CurrentSnapshot();
+  if FRegions <> nil then
+    FRegions.Snapshot := FProvider.CurrentSnapshot();
+  if FTokens <> nil then
+    FTokens.Snapshot := FProvider.CurrentSnapshot();
+  if FRename <> nil then
+    FRename.Snapshot := FProvider.CurrentSnapshot();
+  if FFormat <> nil then
+    FFormat.Snapshot := FProvider.CurrentSnapshot();
 end;
 
 procedure TServerAssembly.CloseDocument(AFileId: TFileId; AServer: TObject);
@@ -417,6 +470,24 @@ begin
     FComposite.Add(FOccurrences);
   if FDiagnostics <> nil then
     FComposite.Add(FDiagnostics);
+  if FSymbols <> nil then
+    FComposite.Add(FSymbols);
+  if FHierarchy <> nil then
+    FComposite.Add(FHierarchy);
+  if FRegions <> nil then
+    FComposite.Add(FRegions);
+  if FTokens <> nil then
+    FComposite.Add(FTokens);
+  if FHints <> nil then
+    FComposite.Add(FHints);
+  if FRename <> nil then
+    FComposite.Add(FRename);
+  if FActions <> nil then
+    FComposite.Add(FActions);
+  if FFormat <> nil then
+    FComposite.Add(FFormat);
+  if FLinks <> nil then
+    FComposite.Add(FLinks);
   FInspect.SnapshotProvider := function: TAnalysisSnapshot
   begin
     Result := FProvider.CurrentSnapshot();
@@ -466,6 +537,101 @@ begin
   begin
     FDiagnostics := TDiagnosticsHandler.Create(FServer, FProvider);
     FComposite.Add(FDiagnostics);
+  end;
+end;
+
+procedure TServerAssembly.WireSymbols;
+begin
+  if FSymbols = nil then
+  begin
+    FSymbols := TSymbolsHandler.Create(FServer);
+    FSymbols.Snapshot := FProvider.CurrentSnapshot();
+    FComposite.Add(FSymbols);
+  end;
+end;
+
+procedure TServerAssembly.WireHierarchy;
+begin
+  if FHierarchy = nil then
+  begin
+    FHierarchy := THierarchyHandler.Create(FServer);
+    FHierarchy.Snapshot := FProvider.CurrentSnapshot();
+    FComposite.Add(FHierarchy);
+  end;
+end;
+
+procedure TServerAssembly.WireRegions;
+begin
+  if FRegions = nil then
+  begin
+    FRegions := TRegionsHandler.Create(FServer);
+    FRegions.Snapshot := FProvider.CurrentSnapshot();
+    FComposite.Add(FRegions);
+  end;
+end;
+
+procedure TServerAssembly.WireTokens;
+begin
+  if FTokens = nil then
+  begin
+    FTokens := TTokensHandler.Create(FServer);
+    FTokens.Snapshot := FProvider.CurrentSnapshot();
+    FComposite.Add(FTokens);
+  end;
+end;
+
+procedure TServerAssembly.WireHints;
+begin
+  if FHints = nil then
+  begin
+    FHints := THintsHandler.Create(FServer);
+    FHints.SnapshotProvider := function: TAnalysisSnapshot
+    begin
+      Result := FProvider.CurrentSnapshot();
+    end;
+    FComposite.Add(FHints);
+  end;
+end;
+
+procedure TServerAssembly.WireRename;
+begin
+  if FRename = nil then
+  begin
+    FRename := TRenameHandler.Create(FServer);
+    FRename.Snapshot := FProvider.CurrentSnapshot();
+    FComposite.Add(FRename);
+  end;
+end;
+
+procedure TServerAssembly.WireActions;
+begin
+  if FActions = nil then
+  begin
+    FActions := TActionsHandler.Create(FServer,
+      function: TAnalysisSnapshot
+      begin
+        Result := FProvider.CurrentSnapshot();
+      end);
+    FComposite.Add(FActions);
+  end;
+end;
+
+procedure TServerAssembly.WireFormat;
+begin
+  if FFormat = nil then
+  begin
+    FFormat := TFormatHandler.Create(FServer);
+    FFormat.Snapshot := FProvider.CurrentSnapshot();
+    FComposite.Add(FFormat);
+  end;
+end;
+
+procedure TServerAssembly.WireLinks;
+begin
+  if FLinks = nil then
+  begin
+    FLinks := TLinksHandler.Create(FServer, FHost);
+    FComposite.Add(FLinks);
   end;
 end;
 

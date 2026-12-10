@@ -17,7 +17,16 @@ uses
   Lsp.Test.Complete,
   Lsp.Test.Navigate,
   Lsp.Test.Occurrences,
-  Lsp.Test.Diagnostics;
+  Lsp.Test.Diagnostics,
+  Lsp.Test.Symbols,
+  Lsp.Test.Hierarchy,
+  Lsp.Test.Regions,
+  Lsp.Test.Tokens,
+  Lsp.Test.Hints,
+  Lsp.Test.Rename,
+  Lsp.Test.Actions,
+  Lsp.Test.Format,
+  Lsp.Test.Links;
 
 implementation
 
