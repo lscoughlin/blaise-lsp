@@ -872,10 +872,15 @@ begin
       Continue;
     OldUri := OldNode.AsString;
     NewUri := NewNode.AsString;
+    WriteLn(StdErr, '[didRename] pair ' + OldUri + ' -> ' + NewUri);
     if (OldUri = '') or (NewUri = '') or (OldUri = NewUri) then
       Continue;
     { Mirror in the server store: carry the buffer onto the new URI. }
     OldId := FDocuments.FindByUri(OldUri);
+    if Assigned(FOnRenameFiles) then
+      WriteLn(StdErr, '[didRename] server old id = ' + IntToStr(OldId) + ', hook assigned')
+    else
+      WriteLn(StdErr, '[didRename] server old id = ' + IntToStr(OldId) + ', hook MISSING');
     if OldId > 0 then
     begin
       OldDoc := FDocuments.GetDocument(OldId);
@@ -886,7 +891,10 @@ begin
       end;
     end;
     if Assigned(FOnRenameFiles) then
+    begin
+      WriteLn(StdErr, '[didRename] firing hook');
       FOnRenameFiles(OldUri, NewUri);
+    end;
   end;
 end;
 
