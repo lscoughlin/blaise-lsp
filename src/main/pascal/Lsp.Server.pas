@@ -295,9 +295,9 @@ begin
 
     { textDocumentSync: incremental (2) + openClose + save }
     TextDocSyncObj := TJSONObject.Create();
-    TextDocSyncObj.Add('openClose', TJSONBool.Create(True));
+    TextDocSyncObj.Add('openClose', TJSONBoolean.Create(True));
     TextDocSyncObj.Add('change', TJSONNumber.Create(2)); { 2 = Incremental }
-    TextDocSyncObj.Add('save', TJSONBool.Create(True));
+    TextDocSyncObj.Add('save', TJSONBoolean.Create(True));
     CapsObj.Add('textDocumentSync', TextDocSyncObj);
 
     if FHandler <> nil then
