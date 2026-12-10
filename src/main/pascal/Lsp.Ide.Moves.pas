@@ -439,7 +439,7 @@ begin
     Cur := AEdits[I];
     J := I - 1;
     while (J >= 0) and ((AEdits[J].FileId > Cur.FileId) or
-      ((AEdits[J].FileId = Cur.FileId) and (AEdits[J].Span.StartOffset > Cur.Span.StartOffset)) do
+      ((AEdits[J].FileId = Cur.FileId) and (AEdits[J].Span.StartOffset > Cur.Span.StartOffset))) do
     begin
       AEdits[J + 1] := AEdits[J];
       J := J - 1;
