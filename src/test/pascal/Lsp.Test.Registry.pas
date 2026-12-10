@@ -6,7 +6,8 @@ uses
   Lsp.Test.Transport,
   Lsp.Test.Text,
   Lsp.Test.Format,
-  Lsp.Test.Project;
+  Lsp.Test.Project,
+  Lsp.Test.Server;
 
 implementation
 
