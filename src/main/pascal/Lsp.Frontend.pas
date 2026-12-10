@@ -786,6 +786,21 @@ begin
           UEdge.IsInterfaceSection := False;
           Result.UsesEdges.Add(UEdge);
         end;
+      end
+      else if (not IsUnitTop) and (ProgObj <> nil) then
+      begin
+        { Programs have a single uses clause feeding the main block. Record
+          it as interface edges so the unit graph treats program callers
+          as dependents: without this a dependency interface edit never
+          re-analyses programs, leaving stale caller diagnostics,
+          hover and definition behind. }
+        for I := 0 to ProgObj.UsedUnits.Count - 1 do
+        begin
+          UEdge.UnitName := ProgObj.UsedUnits[I];
+          UEdge.Span := MakeByteSpan(0, 0);
+          UEdge.IsInterfaceSection := True;
+          Result.UsesEdges.Add(UEdge);
+        end;
       end;
 
       { Outline, folds and node spans are derived by the IDE layer from

@@ -138,20 +138,32 @@ begin
   end;
 end;
 
+{ A span carries a usable navigation location when it is valid and
+  non-empty. The real frontend publishes only NameSpan for routines
+  (routine extents stay zero so locals are not hidden), so either span
+  qualifies a target. }
+function HasUsableSpan(const ASpan: TByteSpan): Boolean;
+begin
+  Result := ByteSpanValid(ASpan) and (ASpan.EndOffset > ASpan.StartOffset);
+end;
+
 { A declaration is a real navigation target only when it has authored
-  source: a valid file, a non-empty span and no artifact-only flag. }
+  source: a valid file, a usable span and no artifact-only flag. }
 function IsAuthoredTarget(const ADecl: TSemanticDecl): Boolean;
 begin
   Result := (ADecl.FileId > 0) and (not ADecl.IsFromArtifactOnly) and
-    ByteSpanValid(ADecl.Span) and (ADecl.Span.EndOffset > ADecl.Span.StartOffset);
+    (HasUsableSpan(ADecl.Span) or HasUsableSpan(ADecl.NameSpan));
 end;
 
 function MakeTarget(const ADecl: TSemanticDecl; const AOriginSpan: TByteSpan): TNavigateTarget;
 begin
   Result.DeclKey := ADecl.DeclKey;
   Result.FileId := ADecl.FileId;
-  Result.Span := ADecl.Span;
-  if ByteSpanValid(ADecl.NameSpan) and (ADecl.NameSpan.EndOffset > ADecl.NameSpan.StartOffset) then
+  if HasUsableSpan(ADecl.Span) then
+    Result.Span := ADecl.Span
+  else
+    Result.Span := ADecl.NameSpan;
+  if HasUsableSpan(ADecl.NameSpan) then
     Result.NameSpan := ADecl.NameSpan
   else
     Result.NameSpan := ADecl.Span;

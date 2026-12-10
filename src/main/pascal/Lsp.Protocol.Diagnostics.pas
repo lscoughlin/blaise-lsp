@@ -14,10 +14,13 @@
   overwrite a newer one.
 
   Push fallback: OnDocumentChanged publishes only when the client did not
-  negotiate pull diagnostics. The notification carries the document
-  version only where the client supports it, and an empty array once the
-  file is clean again. OnDocumentClosed clears a push client's markers
-  best-effort via the snapshot's retained URI.
+  negotiate pull diagnostics, and then for every open file whose report
+  moved against the retained ids -- a dependency edit re-analyses
+  dependents, so the caller of a breaking import is republished too.
+  The notification carries the document version only where the client
+  supports it, and an empty array once the file is clean again.
+  OnDocumentClosed clears a push client's markers best-effort via the
+  snapshot's retained URI.
 }
 unit Lsp.Protocol.Diagnostics;
 
@@ -464,6 +467,9 @@ var
   Snap: TAnalysisSnapshot;
   Report: TDiagnosticsReport;
   Arr: array of TLspDiagnostic;
+  Ids: TList<TFileId>;
+  Id: TFileId;
+  PrevId: string;
   I: Int;
 begin
   if (FServer = nil) or not (AServer is TLspServer) then
@@ -483,29 +489,44 @@ begin
       Srv.RequestDiagnosticRefresh();
     Exit;
   end;
-  { Push fallback: publish here, since a pull client would double-deliver. }
-  Doc := Srv.Documents.GetDocument(AFileId);
-  if Doc = nil then
-    Exit;
-  Report := PullFileDiagnostics(Snap, AFileId, '', nil);
-  if Report = nil then
-    Exit;
+  { Push fallback: publish here, since a pull client would double-deliver.
+    A dependency edit re-analyses dependents, so publish every open file
+    whose report moved against the retained ids -- not just the edited
+    file -- or callers keep stale markers after a breaking import edit. }
+  Ids := Snap.GetAllFileIds();
   try
-    FRetainedIds[AFileId] := Report.ResultId;
-    if Report.Items <> nil then
+    for Id in Ids do
     begin
-      SetLength(Arr, Report.Items.Count);
-      for I := 0 to Report.Items.Count - 1 do
-        Arr[I] := Report.Items[I];
-    end
-    else
-      SetLength(Arr, 0);
-    { An empty array after a correction clears the client's markers; the
-      version rides along only where the client supports it. }
-    Srv.PublishDiagnostics(Doc.Uri, Doc.Version,
-      Srv.ClientCaps.SupportsPublishDiagnosticsVersion, Arr);
+      Doc := Srv.Documents.GetDocument(Id);
+      if (Doc = nil) or not Doc.IsOpen then
+        Continue;
+      PrevId := '';
+      FRetainedIds.TryGetValue(Id, PrevId);
+      Report := PullFileDiagnostics(Snap, Id, PrevId, nil);
+      if Report = nil then
+        Continue;
+      try
+        if Report.Unchanged then
+          Continue;
+        FRetainedIds[Id] := Report.ResultId;
+        if Report.Items <> nil then
+        begin
+          SetLength(Arr, Report.Items.Count);
+          for I := 0 to Report.Items.Count - 1 do
+            Arr[I] := Report.Items[I];
+        end
+        else
+          SetLength(Arr, 0);
+        { An empty array after a correction clears the client's markers;
+          the version rides along only where the client supports it. }
+        Srv.PublishDiagnostics(Doc.Uri, Doc.Version,
+          Srv.ClientCaps.SupportsPublishDiagnosticsVersion, Arr);
+      finally
+        Report.Free();
+      end;
+    end;
   finally
-    Report.Free();
+    Ids.Free();
   end;
 end;
 

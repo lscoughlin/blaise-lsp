@@ -6,7 +6,9 @@
   import changes its caller's diagnostic with a context-aware result id,
   identical content/context pulls report unchanged, a dependency edit
   refreshes, push mode sends versioned notifications plus an empty array
-  after correction, and cascades from recovery nodes are suppressed.
+  after correction, and cascades from recovery nodes are suppressed. The
+  g4u regression test below replays the breaking-import scenario through
+  the real compiler frontend with no mocks.
   The H4 race fixtures (pinned snapshot isolation, cancellation,
   superseded revisions) ride along in every pull test.
 }
@@ -19,7 +21,7 @@ uses
   blaise.testing,
   Json.Types, Json.Parser,
   Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server, Lsp.Analysis, Lsp.Facts,
-  Lsp.Project,
+  Lsp.Project, Lsp.Ide,
   Lsp.Ide.Diagnostics, Lsp.Protocol.Diagnostics;
 
 const
@@ -89,6 +91,46 @@ const
     ''#10 +
     'implementation'#10 +
     ''#10 +
+    'end.'#10;
+
+  { Real-frontend cross-file pair (gap g4u): a unit caller of an imported
+    routine. The URIs map nowhere on disk, so every byte the analyser sees
+    must come from open buffers -- never from stale disk content. }
+  G4U_LIB_URI = 'file:///gapfix/oldlib.pas';
+  G4U_APP_URI = 'file:///gapfix/app.pas';
+
+  G4U_LIB_CLEAN =
+    'unit OldLib;'#10 +
+    'interface'#10 +
+    'function Twice(A: Int): Int;'#10 +
+    'implementation'#10 +
+    'function Twice(A: Int): Int;'#10 +
+    'begin'#10 +
+    '  Result := A + A;'#10 +
+    'end;'#10 +
+    'end.'#10;
+
+  G4U_LIB_BROKEN =
+    'unit OldLib;'#10 +
+    'interface'#10 +
+    'function Twice(A: String): String;'#10 +
+    'implementation'#10 +
+    'function Twice(A: String): String;'#10 +
+    'begin'#10 +
+    '  Result := A;'#10 +
+    'end;'#10 +
+    'end.'#10;
+
+  G4U_APP =
+    'unit App;'#10 +
+    'interface'#10 +
+    'uses OldLib;'#10 +
+    'function Quad(A: Int): Int;'#10 +
+    'implementation'#10 +
+    'function Quad(A: Int): Int;'#10 +
+    'begin'#10 +
+    '  Result := Twice(Twice(A));'#10 +
+    'end;'#10 +
     'end.'#10;
 
   F10_SOLO_BAD =
@@ -196,12 +238,14 @@ type
     procedure TestWorkspacePull;
     procedure TestVersionedPushAndEmptyAfterFix;
     procedure TestPushWithoutVersionSupport;
+    procedure TestPushRepublishesCallerAfterDependencyEdit;
     procedure TestPullTranscript;
     procedure TestEncodingUtf16Utf8;
     procedure TestUnknownFilePullIsEmpty;
     procedure TestFixtureRoundTrip;
     procedure TestRefreshRequestedOnDependencyEdit;
     procedure TestDetectChangedReportsDirect;
+    procedure TestRealFrontendUnitCallerSeesImportTypeError;
   end;
 
 implementation
@@ -1517,6 +1561,184 @@ begin
   end;
 end;
 
+{ Push clients hold no pull state: after a dependency interface edit the
+  push fallback must republish the caller (gap b), not just the edited
+  file. Drives three didOpens and one breaking didChange through server
+  messages and asserts the caller publish carries the import type error. }
+procedure TTestLspDiagnostics.TestPushRepublishesCallerAfterDependencyEdit;
+var
+  Frontend: TMockDiagFrontend;
+  Host: TAnalysisHost;
+  Provider: TPinnedSnapshotProvider;
+  ProviderIntf: ISnapshotProvider;
+  Handler: TDiagnosticsHandler;
+  HandlerIntf: ILspRequestHandler;
+  Server: TLspServer;
+  InStream: TMemoryInputStream;
+  OutStream: TMemoryOutputStream;
+  Frames: TStringList;
+  Changes: array[0..0] of TTextContentChange;
+  Err: string;
+  Msg: TJsonRpcMessage;
+  Code: Int32;
+  MsgErr: string;
+  I, J: Int;
+  Publishes: TList<TJSONData>;
+  Params: TJSONData;
+  Uri: string;
+  CallerSeen, CallerDiagSeen, LibSeen: Boolean;
+begin
+  Frontend := TMockDiagFrontend.Create('fp-1');
+  Host := OpenStandardHost(Frontend, F10_LIBA_CLEAN);
+  Provider := TPinnedSnapshotProvider.Create(Host);
+  ProviderIntf := Provider;
+  try
+    Provider.Refresh();
+
+    InStream := TMemoryInputStream.Create('');
+    OutStream := TMemoryOutputStream.Create();
+    Server := TLspServer.Create(InStream, OutStream, nil);
+    try
+      Handler := TDiagnosticsHandler.Create(Server, ProviderIntf);
+      HandlerIntf := Handler;
+      try
+        Server.Handler := HandlerIntf;
+        AssertTrue('initialize without pull support',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","id":1,"method":"initialize",' +
+            '"params":{"rootUri":"file:///f10","capabilities":{' +
+            '"textDocument":{"publishDiagnostics":{"versionSupport":true}}}}}'));
+        AssertTrue('initialized',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"initialized","params":{}}'));
+        AssertTrue('didOpen LibA',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{' +
+            '"textDocument":{"uri":"' + F10_LIBA_URI + '","languageId":' +
+            '"blaise","version":1,"text":"' + JsonEscape(F10_LIBA_CLEAN) +
+            '"}}}'));
+        AssertTrue('didOpen AppB',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{' +
+            '"textDocument":{"uri":"' + F10_APPB_URI + '","languageId":' +
+            '"blaise","version":1,"text":"' + JsonEscape(F10_APPB) +
+            '"}}}'));
+        AssertTrue('didOpen LibC',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{' +
+            '"textDocument":{"uri":"' + F10_LIBC_URI + '","languageId":' +
+            '"blaise","version":1,"text":"' + JsonEscape(F10_LIBC) +
+            '"}}}'));
+
+        Frames := ReadFrames(OutStream.ToString());
+        try
+          I := 0;
+          for J := 0 to Frames.Count - 1 do
+          begin
+            if not ParseJsonRpcMessage(Frames[J], Msg, Code, MsgErr) then
+              Continue;
+            if (Msg.Kind = jrkNotification) and
+              (Msg.Method = 'textDocument/publishDiagnostics') then
+              I := I + 1;
+            if Msg.Params <> nil then
+              Msg.Params.Free();
+            if Msg.Result <> nil then
+              Msg.Result.Free();
+            if Msg.ErrorData <> nil then
+              Msg.ErrorData.Free();
+          end;
+          AssertEquals('three publishes after opens', Int64(3), Int64(I));
+        finally
+          Frames.Free();
+        end;
+
+        { Break the import interface the way a lib edit does. }
+        Frontend.SetUnitFingerprint('LibA', 'fp-2');
+        Changes[0].HasRange := False;
+        Changes[0].NewText := F10_LIBA_BAD;
+        AssertTrue('LibA change applies to host',
+          Host.ApplyDocumentChange(F10_LIBA_URI, 2, Changes, peUtf16, Err));
+        AssertTrue('interface edit reanalyses dependents',
+          Host.LastReanalysedCount >= 2);
+        Provider.Refresh();
+        AssertTrue('didChange re-publishes',
+          Server.ProcessSingleMessage(
+            '{"jsonrpc":"2.0","method":"textDocument/didChange","params":{' +
+            '"textDocument":{"uri":"' + F10_LIBA_URI + '","version":2},' +
+            '"contentChanges":[{"text":"' + JsonEscape(F10_LIBA_BAD) +
+            '"}]}}'));
+
+        Frames := ReadFrames(OutStream.ToString());
+        Publishes := TList<TJSONData>.Create();
+        try
+          for I := 0 to Frames.Count - 1 do
+          begin
+            if not ParseJsonRpcMessage(Frames[I], Msg, Code, MsgErr) then
+              Continue;
+            if (Msg.Kind = jrkNotification) and
+              (Msg.Method = 'textDocument/publishDiagnostics') then
+              Publishes.Add(Msg.Params)
+            else if Msg.Params <> nil then
+              Msg.Params.Free();
+            if Msg.Result <> nil then
+              Msg.Result.Free();
+            if Msg.ErrorData <> nil then
+              Msg.ErrorData.Free();
+          end;
+          { Three files published on open; the breaking edit republishes
+            the library and its caller while the unrelated unit stays
+            silent. }
+          AssertEquals('opens plus library and caller republishes', Int64(5),
+            Int64(Publishes.Count));
+          CallerSeen := False;
+          CallerDiagSeen := False;
+          LibSeen := False;
+          for I := 0 to Publishes.Count - 1 do
+          begin
+            Params := Publishes[I];
+            Uri := Params.FindPath('uri').AsString;
+            if Uri = F10_APPB_URI then
+            begin
+              CallerSeen := True;
+              if Int64(Params.FindPath('diagnostics').Count) = Int64(1) then
+              begin
+                CallerDiagSeen :=
+                  TJSONArray(Params.FindPath('diagnostics'))[0].FindPath(
+                    'message').AsString =
+                  'cannot pass Str to LibA.Add(Int, Int) (F10 fixture)';
+              end;
+            end
+            else if Uri = F10_LIBA_URI then
+              LibSeen := True;
+          end;
+          AssertTrue('caller republished', CallerSeen);
+          AssertTrue('library republished', LibSeen);
+          AssertTrue('caller republish carries the import type error',
+            CallerDiagSeen);
+        finally
+          for I := 0 to Publishes.Count - 1 do
+            Publishes[I].Free();
+          Publishes.Free();
+          Frames.Free();
+        end;
+      finally
+        Server.Handler := nil;
+        HandlerIntf := nil;
+        Handler.Free();
+      end;
+    finally
+      Server.Free();
+      OutStream.Free();
+      InStream.Free();
+    end;
+  finally
+    ProviderIntf := nil;
+    Provider.Free();
+    Host.Free();
+    Frontend.Free();
+  end;
+end;
+
 { Full framed session with a pull-capable client: capability advertisement,
   pull, unchanged, workspace pull and an invalid-params rejection. }
 procedure TTestLspDiagnostics.TestPullTranscript;
@@ -2193,6 +2415,123 @@ begin
       Retained, nil));
   finally
     Retained.Free();
+    Host.Free();
+    Frontend.Free();
+  end;
+end;
+
+{ Real-frontend cross-file regression test (gap g4u): the caller is a unit,
+  not a program, and no mocks stand in for the compiler. Breaking the
+  imported routine's signature in the library buffer must surface a type
+  diagnostic on the unit caller after the breaking edit, and reverting the
+  library must clear it with the baseline result id restored. The fixture
+  URIs map nowhere on disk, so the analyser can only see the broken
+  interface when the host hands dependent re-analysis every open buffer,
+  not just the edited file. }
+procedure TTestLspDiagnostics.TestRealFrontendUnitCallerSeesImportTypeError;
+var
+  Frontend: TFrontendAdapter;
+  Host: TAnalysisHost;
+  Snap: TAnalysisSnapshot;
+  LibId, AppId: TFileId;
+  Report: TDiagnosticsReport;
+  CleanId, BrokenId: string;
+  Changes: array[0..0] of TTextContentChange;
+  Err: string;
+begin
+  Frontend := TFrontendAdapter.Create();
+  Host := TAnalysisHost.Create(Frontend);
+  try
+    LibId := Host.ApplyDocumentOpen(G4U_LIB_URI, 'blaise', 1, G4U_LIB_CLEAN);
+    AppId := Host.ApplyDocumentOpen(G4U_APP_URI, 'blaise', 1, G4U_APP);
+    AssertTrue('library opened', LibId > 0);
+    AssertTrue('caller opened', AppId > 0);
+
+    Snap := Host.CreateSnapshot();
+    try
+      Report := PullFileDiagnostics(Snap, AppId, '');
+      try
+        AssertNotNull('clean caller pull yields a report', Report);
+        AssertFalse('clean caller pull is full', Report.Unchanged);
+        AssertEquals('caller has no diagnostics before the break', Int64(0),
+          Int64(Report.Items.Count));
+        CleanId := Report.ResultId;
+        AssertTrue('clean caller id is stable', CleanId <> '');
+      finally
+        Report.Free();
+      end;
+      Report := PullFileDiagnostics(Snap, LibId, '');
+      try
+        AssertEquals('library itself is clean', Int64(0),
+          Int64(Report.Items.Count));
+      finally
+        Report.Free();
+      end;
+    finally
+      Snap.Free();
+    end;
+
+    { Break the import signature in the buffer only. }
+    Changes[0].HasRange := False;
+    Changes[0].NewText := G4U_LIB_BROKEN;
+    AssertTrue('library change applies',
+      Host.ApplyDocumentChange(G4U_LIB_URI, 2, Changes, peUtf16, Err));
+    AssertTrue('interface edit re-analyses library plus caller',
+      Host.LastReanalysedCount >= 2);
+
+    Snap := Host.CreateSnapshot();
+    try
+      Report := PullFileDiagnostics(Snap, AppId, CleanId);
+      try
+        AssertNotNull('broken caller pull yields a report', Report);
+        AssertFalse('breaking edit moves the caller report',
+          Report.Unchanged);
+        BrokenId := Report.ResultId;
+        AssertTrue('broken caller id differs', BrokenId <> CleanId);
+        AssertEquals('caller gains exactly the import type error', Int64(1),
+          Int64(Report.Items.Count));
+        AssertEquals('import type error is an error', Int64(1),
+          Int64(Report.Items[0].Severity));
+        AssertTrue('import type error names the imported routine',
+          Pos('Twice', Report.Items[0].Message) > 0);
+        AssertTrue('import type error carries a range',
+          Report.Items[0].Span.EndOffset > Report.Items[0].Span.StartOffset);
+      finally
+        Report.Free();
+      end;
+      Report := PullFileDiagnostics(Snap, LibId, '');
+      try
+        AssertEquals('self-consistent library stays clean', Int64(0),
+          Int64(Report.Items.Count));
+      finally
+        Report.Free();
+      end;
+    finally
+      Snap.Free();
+    end;
+
+    { Revert the library: the caller goes clean with its baseline id. }
+    Changes[0].HasRange := False;
+    Changes[0].NewText := G4U_LIB_CLEAN;
+    AssertTrue('revert applies',
+      Host.ApplyDocumentChange(G4U_LIB_URI, 3, Changes, peUtf16, Err));
+    Snap := Host.CreateSnapshot();
+    try
+      Report := PullFileDiagnostics(Snap, AppId, BrokenId);
+      try
+        AssertNotNull('reverted caller pull yields a report', Report);
+        AssertFalse('revert moves the caller report', Report.Unchanged);
+        AssertEquals('caller is clean after revert', Int64(0),
+          Int64(Report.Items.Count));
+        AssertEquals('revert restores the baseline id', CleanId,
+          Report.ResultId);
+      finally
+        Report.Free();
+      end;
+    finally
+      Snap.Free();
+    end;
+  finally
     Host.Free();
     Frontend.Free();
   end;
