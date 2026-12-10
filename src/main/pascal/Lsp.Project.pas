@@ -43,6 +43,7 @@ type
     FTestResourcesDir: string;
     FOutputDir: string;
     FUnitOutputDir: string;
+    FTestUnitOutputDir: string;
     FDefines: TStringList;
     FCompilerOptions: TStringList;
     FUnitPaths: TStringList;
@@ -74,6 +75,7 @@ type
     property TestResourcesDir: string read FTestResourcesDir write FTestResourcesDir;
     property OutputDir: string read FOutputDir write FOutputDir;
     property UnitOutputDir: string read FUnitOutputDir write FUnitOutputDir;
+    property TestUnitOutputDir: string read FTestUnitOutputDir write FTestUnitOutputDir;
     property Defines: TStringList read FDefines;
     property CompilerOptions: TStringList read FCompilerOptions;
     property UnitPaths: TStringList read FUnitPaths;
@@ -201,6 +203,16 @@ begin
     if OrdAt(APath, 1) = Ord(':') then
       Result := True;
   end;
+end;
+
+function IsKnownTargetOs(const AToken: string): Boolean;
+begin
+  Result := SameText(AToken, 'linux') or SameText(AToken, 'darwin') or
+    SameText(AToken, 'macos') or SameText(AToken, 'windows') or
+    SameText(AToken, 'freebsd') or SameText(AToken, 'netbsd') or
+    SameText(AToken, 'openbsd') or SameText(AToken, 'dragonfly') or
+    SameText(AToken, 'solaris') or SameText(AToken, 'haiku') or
+    SameText(AToken, 'android') or SameText(AToken, 'ios');
 end;
 
 function IsAbsolutePath(const APath: string): Boolean;
@@ -491,6 +503,7 @@ begin
   Result.FTestResourcesDir := FTestResourcesDir;
   Result.FOutputDir := FOutputDir;
   Result.FUnitOutputDir := FUnitOutputDir;
+  Result.FTestUnitOutputDir := FTestUnitOutputDir;
   Result.FDefines.AddStrings(FDefines);
   Result.FCompilerOptions.AddStrings(FCompilerOptions);
   Result.FUnitPaths.AddStrings(FUnitPaths);
@@ -1001,6 +1014,8 @@ var
   RawSrcDir, RawTestSrcDir, RawResDir, RawTestResDir: string;
   SourceDir, TestSourceDir, ResourcesDir, TestResourcesDir: string;
   OutputDir, UnitOutputDir, RawTestSource, DepName, DepPath: string;
+  TestUnitOutDir: string;
+  TargetLeft, TargetRight: string;
   DashPos, I: Int;
   MainCtx, TestCtx: TCompilationContext;
   DepModules: TStringList;
@@ -1008,6 +1023,8 @@ var
 begin
   if (AModObj = nil) or (AOutGraph = nil) then
     Exit;
+
+  TestUnitOutDir := '';
 
   ProjObj := JsonGetObject(AModObj, 'project');
   if ProjObj <> nil then
@@ -1058,16 +1075,31 @@ begin
   TargetCpu := JsonGetString(CompilerObj, 'targetCpu');
 
   if (Target = '') and (TargetCpu <> '') and (TargetOs <> '') then
-    Target := TargetCpu + '-' + TargetOs
+    Target := TargetOs + '-' + TargetCpu
   else if (Target <> '') and ((TargetCpu = '') or (TargetOs = '')) then
   begin
+    { The resolver emits the canonical os-cpu form ('linux-x86_64'); older
+      results may carry cpu-os ('x86_64-linux'). Match the known-OS segment
+      and default to the canonical order when neither side is recognized. }
     DashPos := Pos('-', Target);
     if (DashPos > 0) and (DashPos < Length(Target) - 1) then
     begin
-      if TargetCpu = '' then
-        TargetCpu := Copy(Target, 0, DashPos);
-      if TargetOs = '' then
-        TargetOs := Copy(Target, DashPos + 1, Length(Target) - DashPos - 1);
+      TargetLeft := Copy(Target, 0, DashPos);
+      TargetRight := Copy(Target, DashPos + 1, Length(Target) - DashPos - 1);
+      if IsKnownTargetOs(TargetLeft) or not IsKnownTargetOs(TargetRight) then
+      begin
+        if TargetOs = '' then
+          TargetOs := TargetLeft;
+        if TargetCpu = '' then
+          TargetCpu := TargetRight;
+      end
+      else
+      begin
+        if TargetCpu = '' then
+          TargetCpu := TargetLeft;
+        if TargetOs = '' then
+          TargetOs := TargetRight;
+      end;
     end;
   end;
 
@@ -1202,6 +1234,11 @@ begin
       TestCtx.TestResourcesDir := TestResourcesDir;
       TestCtx.OutputDir := OutputDir;
       TestCtx.UnitOutputDir := UnitOutputDir;
+      TestCtx.TestUnitOutputDir := ResolveProjectPath(ProjectDir,
+        JsonGetString(TestObj, 'unitOutputDirectory'));
+      if TestCtx.TestUnitOutputDir = '' then
+        TestCtx.TestUnitOutputDir := UnitOutputDir;
+      TestUnitOutDir := TestCtx.TestUnitOutputDir;
       TestCtx.DependencyModules.AddStrings(DepModules);
 
       if CompilerExec = '' then
@@ -1255,14 +1292,16 @@ begin
     end;
   end;
 
-  { Register watched paths for manifest, roots, resources and compiled units. }
+  { Register watched paths for manifest, roots, resources and build artifacts. }
   if ProjectDir <> '' then
     AddUniqueString(AOutGraph.WatchedPaths, ResolveProjectPath(ProjectDir, 'project.xml'));
   AddUniqueString(AOutGraph.WatchedPaths, SourceDir);
   AddUniqueString(AOutGraph.WatchedPaths, TestSourceDir);
   AddUniqueString(AOutGraph.WatchedPaths, ResourcesDir);
   AddUniqueString(AOutGraph.WatchedPaths, TestResourcesDir);
+  AddUniqueString(AOutGraph.WatchedPaths, OutputDir);
   AddUniqueString(AOutGraph.WatchedPaths, UnitOutputDir);
+  AddUniqueString(AOutGraph.WatchedPaths, TestUnitOutDir);
 end;
 
 static function TProjectLoader.ParseResolveJson(const AJsonText,

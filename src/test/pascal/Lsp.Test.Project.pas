@@ -22,7 +22,11 @@ type
     procedure CleanTempRoot(const ARoot: string);
   published
     procedure TestParseSingleProjectFullStructured;
+    procedure TestParseRealBlaiseOutputWithSpaces;
+    procedure TestDeriveTargetOsCpuCanonicalAndLegacy;
     procedure TestParseAggregatorWithBuildOrderAndCompilerFilter;
+    procedure TestSequentialParsesPreserveRootOrder;
+    procedure TestBuildResolveArgsKeepsSpacedPathsSingle;
     procedure TestUnitPathOrderPreservationAndDistinctDirs;
     procedure TestSelectContextMainVsTestAndAmbiguity;
     procedure TestMissingStructuredFieldsReported;
@@ -225,6 +229,85 @@ const
     '  }' +
     '}';
 
+  { Faithful replay of a real P1 resolver result: capitalized backend name,
+    canonical os-cpu target, sorted defines, a projectDir containing a space,
+    a display-only commandLine, and a distinct test unit output directory. }
+  JSON_SPACED_REAL =
+    '{' +
+    '  "project": {' +
+    '    "name": "space-app",' +
+    '    "version": "2.0.0",' +
+    '    "projectType": "application",' +
+    '    "projectDir": "/tmp/phb/my app",' +
+    '    "mainSource": "SpaceMain.pas",' +
+    '    "executableName": "space-app"' +
+    '  },' +
+    '  "activeProfiles": ["debug"],' +
+    '  "availableProfiles": ["debug"],' +
+    '  "compiler": {' +
+    '    "executable": "/opt/blaise/bin/blaise",' +
+    '    "compilerName": "Blaise",' +
+    '    "targetOs": "linux",' +
+    '    "targetCpu": "x86_64",' +
+    '    "target": "linux-x86_64",' +
+    '    "options": ["--debug"],' +
+    '    "commandLine": "DO NOT EXECUTE THIS SHELL LINE"' +
+    '  },' +
+    '  "defines": ["APPLE", "DEBUG", "ZEBRA"],' +
+    '  "unitPaths": ["src/main/pascal", "target/units"],' +
+    '  "includePaths": ["target"],' +
+    '  "test": {' +
+    '    "testSource": "SpaceTests.pas",' +
+    '    "sourceDirectory": "src/test/pascal",' +
+    '    "unitOutputDirectory": "target/test-units",' +
+    '    "unitPaths": ["target/units", "src/main/pascal", "src/test/pascal"],' +
+    '    "includePaths": ["target"],' +
+    '    "defines": ["APPLE", "DEBUG", "ZEBRA"],' +
+    '    "compilerOptions": ["--debug"]' +
+    '  },' +
+    '  "dependencies": [],' +
+    '  "directories": {' +
+    '    "source": "src/main/pascal",' +
+    '    "testSource": "src/test/pascal",' +
+    '    "resources": "src/main/resources",' +
+    '    "testResources": "src/test/resources"' +
+    '  },' +
+    '  "output": {' +
+    '    "directory": "target",' +
+    '    "unitDirectory": "target/units",' +
+    '    "executable": "target/space-app"' +
+    '  }' +
+    '}';
+
+  { Minimal module carrying only a canonical os-cpu target: os/cpu must be
+    derived while compiler.options is reported missing. }
+  JSON_TARGET_ONLY_CANONICAL =
+    '{' +
+    '  "project": {"name": "tgt", "projectType": "library",' +
+    '   "projectDir": "/ws/tgt"},' +
+    '  "compiler": {"executable": "/bin/blaise", "compilerName": "blaise",' +
+    '   "target": "linux-x86_64"},' +
+    '  "defines": [],' +
+    '  "unitPaths": ["src/main/pascal"],' +
+    '  "includePaths": [],' +
+    '  "directories": {"source": "src/main/pascal"},' +
+    '  "output": {"directory": "target", "unitDirectory": "target/units"}' +
+    '}';
+
+  { Same shape with a legacy cpu-os target: derivation must tolerate it. }
+  JSON_TARGET_ONLY_LEGACY =
+    '{' +
+    '  "project": {"name": "tgt", "projectType": "library",' +
+    '   "projectDir": "/ws/tgt"},' +
+    '  "compiler": {"executable": "/bin/blaise", "compilerName": "blaise",' +
+    '   "target": "x86_64-linux"},' +
+    '  "defines": [],' +
+    '  "unitPaths": ["src/main/pascal"],' +
+    '  "includePaths": [],' +
+    '  "directories": {"source": "src/main/pascal"},' +
+    '  "output": {"directory": "target", "unitDirectory": "target/units"}' +
+    '}';
+
 function TTestLspProject.MakeTempRoot(const ATag: string): string;
 var
   Base: string;
@@ -302,6 +385,125 @@ begin
   AssertEquals('test missing inputs empty', Int64(0), Int64(TestCtx.MissingInputs.Count));
 end;
 
+procedure TTestLspProject.TestParseRealBlaiseOutputWithSpaces;
+var
+  Graph: TProjectGraph;
+  Err: string;
+  MainCtx, TestCtx: TCompilationContext;
+begin
+  Graph := TProjectGraph.Create();
+  AssertTrue('spaced real JSON parses: ' + Err,
+    TProjectLoader.ParseResolveJson(JSON_SPACED_REAL, '/tmp/phb/my app', Graph, Err));
+  AssertEquals('two contexts', Int64(2), Int64(Graph.Contexts.Count));
+
+  MainCtx := Graph.FindContextById('space-app:main');
+  AssertNotNull('main context exists', MainCtx);
+  AssertEquals('capitalized backend accepted', 'Blaise', MainCtx.CompilerName);
+  AssertEquals('canonical target kept', 'linux-x86_64', MainCtx.Target);
+  AssertEquals('targetOs', 'linux', MainCtx.TargetOs);
+  AssertEquals('targetCpu', 'x86_64', MainCtx.TargetCpu);
+  AssertEquals('spaced mainSource stays one path',
+    '/tmp/phb/my app/src/main/pascal/SpaceMain.pas', MainCtx.MainSource);
+  AssertEquals('spaced unitPaths[0]',
+    '/tmp/phb/my app/src/main/pascal', MainCtx.UnitPaths[0]);
+  AssertEquals('spaced unitPaths[1]',
+    '/tmp/phb/my app/target/units', MainCtx.UnitPaths[1]);
+  AssertEquals('resolver define order preserved', 'APPLE', MainCtx.Defines[0]);
+  AssertEquals('resolver define order preserved', 'DEBUG', MainCtx.Defines[1]);
+  AssertEquals('resolver define order preserved', 'ZEBRA', MainCtx.Defines[2]);
+  AssertEquals('commandLine never parsed into options',
+    Int64(1), Int64(MainCtx.CompilerOptions.Count));
+  AssertEquals('structured option kept', '--debug', MainCtx.CompilerOptions[0]);
+  AssertTrue('main context is complete', MainCtx.IsComplete);
+
+  TestCtx := Graph.FindContextById('space-app:test');
+  AssertNotNull('test context exists', TestCtx);
+  AssertEquals('spaced test runner',
+    '/tmp/phb/my app/src/test/pascal/SpaceTests.pas', TestCtx.MainSource);
+  AssertEquals('distinct test unit output dir',
+    '/tmp/phb/my app/target/test-units', TestCtx.TestUnitOutputDir);
+  AssertNotEquals('test and main compiled dirs stay distinct',
+    MainCtx.UnitOutputDir, TestCtx.TestUnitOutputDir);
+  AssertTrue('test context is complete', TestCtx.IsComplete);
+
+  AssertTrue('output dir watched',
+    Graph.WatchedPaths.IndexOf('/tmp/phb/my app/target') >= 0);
+  AssertTrue('test units dir watched',
+    Graph.WatchedPaths.IndexOf('/tmp/phb/my app/target/test-units') >= 0);
+end;
+
+procedure TTestLspProject.TestDeriveTargetOsCpuCanonicalAndLegacy;
+var
+  Graph: TProjectGraph;
+  Err: string;
+  Ctx: TCompilationContext;
+begin
+  Graph := TProjectGraph.Create();
+  AssertTrue('canonical target-only parses',
+    TProjectLoader.ParseResolveJson(JSON_TARGET_ONLY_CANONICAL, '/ws/tgt', Graph, Err));
+  Ctx := Graph.FindContextById('tgt:main');
+  AssertNotNull('canonical ctx exists', Ctx);
+  AssertEquals('canonical os derived', 'linux', Ctx.TargetOs);
+  AssertEquals('canonical cpu derived', 'x86_64', Ctx.TargetCpu);
+  AssertTrue('canonical options still missing',
+    Ctx.MissingInputs.IndexOf('compiler.options') >= 0);
+  AssertTrue('canonical target not missing',
+    Ctx.MissingInputs.IndexOf('compiler.target') < 0);
+
+  Graph := TProjectGraph.Create();
+  AssertTrue('legacy target-only parses',
+    TProjectLoader.ParseResolveJson(JSON_TARGET_ONLY_LEGACY, '/ws/tgt', Graph, Err));
+  Ctx := Graph.FindContextById('tgt:main');
+  AssertNotNull('legacy ctx exists', Ctx);
+  AssertEquals('legacy os tolerated', 'linux', Ctx.TargetOs);
+  AssertEquals('legacy cpu tolerated', 'x86_64', Ctx.TargetCpu);
+end;
+
+procedure TTestLspProject.TestSequentialParsesPreserveRootOrder;
+var
+  Graph: TProjectGraph;
+  Err: string;
+begin
+  Graph := TProjectGraph.Create();
+  AssertTrue('parse aggregator',
+    TProjectLoader.ParseResolveJson(JSON_AGGREGATOR, '/ws/multi', Graph, Err));
+  AssertTrue('parse single into same graph',
+    TProjectLoader.ParseResolveJson(JSON_SINGLE_FULL, '/ws/demo-app', Graph, Err));
+
+  AssertEquals('contexts accumulate in resolve order',
+    Int64(5), Int64(Graph.Contexts.Count));
+  AssertEquals('first root first', 'lib-core:main', Graph.Contexts[0].ContextId);
+  AssertEquals('second root second', 'app-cli:main', Graph.Contexts[1].ContextId);
+  AssertEquals('second root test third', 'app-cli:test', Graph.Contexts[2].ContextId);
+  AssertEquals('later resolve appended', 'demo-app:main', Graph.Contexts[3].ContextId);
+  AssertEquals('later resolve test last', 'demo-app:test', Graph.Contexts[4].ContextId);
+
+  AssertEquals('buildOrder accumulates', Int64(4), Int64(Graph.BuildOrder.Count));
+  AssertEquals('buildOrder[0]', 'fpc-legacy', Graph.BuildOrder[0]);
+  AssertEquals('buildOrder[1]', 'lib-core', Graph.BuildOrder[1]);
+  AssertEquals('buildOrder[2]', 'app-cli', Graph.BuildOrder[2]);
+  AssertEquals('buildOrder[3]', 'demo-app', Graph.BuildOrder[3]);
+end;
+
+procedure TTestLspProject.TestBuildResolveArgsKeepsSpacedPathsSingle;
+var
+  Cfg: TWorkspaceConfig;
+  Args: TList<string>;
+begin
+  Cfg := TWorkspaceConfig.Create();
+  Cfg.CompilerPath := '/opt/my tools/blaise';
+  Cfg.SelectedModule := 'my mod';
+
+  Args := TProjectLoader.BuildResolveArgs(Cfg, '');
+  AssertEquals('spaced arg count', Int64(5), Int64(Args.Count));
+  AssertEquals('arg 0', 'resolve', Args[0]);
+  AssertEquals('arg 1', '--compiler', Args[1]);
+  AssertEquals('spaced compiler stays one argv entry',
+    '/opt/my tools/blaise', Args[2]);
+  AssertEquals('arg 3', '-m', Args[3]);
+  AssertEquals('spaced module stays one argv entry', 'my mod', Args[4]);
+end;
+
 procedure TTestLspProject.TestParseAggregatorWithBuildOrderAndCompilerFilter;
 var
   Graph: TProjectGraph;
@@ -324,7 +526,7 @@ begin
 
   LibCtx := Graph.FindContextById('lib-core:main');
   AssertNotNull('lib-core:main exists', LibCtx);
-  AssertEquals('synthesized target from cpu+os', 'x86_64-linux', LibCtx.Target);
+  AssertEquals('synthesized target from os+cpu', 'linux-x86_64', LibCtx.Target);
   AssertTrue('lib-core complete', LibCtx.IsComplete);
 
   AppMainCtx := Graph.FindContextById('app-cli:main');
@@ -457,6 +659,8 @@ begin
   AssertTrue('reports missing test.includePaths', TestCtx.MissingInputs.IndexOf('test.includePaths') >= 0);
   AssertTrue('reports missing test.defines', TestCtx.MissingInputs.IndexOf('test.defines') >= 0);
   AssertTrue('reports missing test.compilerOptions', TestCtx.MissingInputs.IndexOf('test.compilerOptions') >= 0);
+  AssertEquals('legacy test unit output falls back to main units',
+    MainCtx.UnitOutputDir, TestCtx.TestUnitOutputDir);
 end;
 
 procedure TTestLspProject.TestParseResolveJsonErrors;
