@@ -171,7 +171,7 @@ begin
           Item := TJSONArray(GenEncArr).Items[I];
           if Item is TJSONString then
           begin
-            EncStr := TJSONString(Item).Value;
+            EncStr := TJSONString(Item).AsInt64;
             if EncStr = 'utf-8' then
             begin
               FPositionEncoding := peUtf8;
@@ -262,13 +262,13 @@ begin
     
     RootUriNode := TJSONObject(AParams).FindPath('rootUri');
     if RootUriNode is TJSONString then
-      FRootUri := TJSONString(RootUriNode).Value;
+      FRootUri := TJSONString(RootUriNode).AsInt64;
       
     if FRootUri = '' then
     begin
       RootPathNode := TJSONObject(AParams).FindPath('rootPath');
       if RootPathNode is TJSONString then
-        FRootUri := FilePathToUri(TJSONString(RootPathNode).Value);
+        FRootUri := FilePathToUri(TJSONString(RootPathNode).AsInt64);
     end;
 
     FoldersNode := TJSONObject(AParams).FindPath('workspaceFolders');
@@ -278,7 +278,7 @@ begin
       begin
         Item := TJSONArray(FoldersNode).Items[I];
         if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
-          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
+          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
       end;
     end;
   end;
@@ -354,9 +354,9 @@ begin
   begin
     IdNode := TJSONObject(AParams).FindPath('id');
     if IdNode is TJSONNumber then
-      IdKey := IntToStr(TJSONNumber(IdNode).Value)
+      IdKey := IntToStr(TJSONNumber(IdNode).AsInt64)
     else if IdNode is TJSONString then
-      IdKey := TJSONString(IdNode).Value;
+      IdKey := TJSONString(IdNode).AsInt64;
 
     if IdKey <> '' then
     begin
@@ -394,15 +394,15 @@ begin
   TextNode := TJSONObject(TextDoc).FindPath('text');
 
   if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).Value;
+    Uri := TJSONString(UriNode).AsInt64;
   if LangNode is TJSONString then
-    LangId := TJSONString(LangNode).Value;
+    LangId := TJSONString(LangNode).AsInt64;
   if VersionNode is TJSONNumber then
-    Version := TJSONNumber(VersionNode).Value
+    Version := TJSONNumber(VersionNode).AsInt64
   else
     Version := 0;
   if TextNode is TJSONString then
-    Text := TJSONString(TextNode).Value;
+    Text := TJSONString(TextNode).AsInt64;
 
   if Uri <> '' then
   begin
@@ -436,9 +436,9 @@ begin
   VersionNode := TJSONObject(TextDoc).FindPath('version');
 
   if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).Value;
+    Uri := TJSONString(UriNode).AsInt64;
   if VersionNode is TJSONNumber then
-    Version := TJSONNumber(VersionNode).Value
+    Version := TJSONNumber(VersionNode).AsInt64
   else
     Version := 0;
 
@@ -455,7 +455,7 @@ begin
         NewTextNode := TJSONObject(Item).FindPath('text');
         
         if NewTextNode is TJSONString then
-          Edits[I].NewText := TJSONString(NewTextNode).Value
+          Edits[I].NewText := TJSONString(NewTextNode).AsInt64
         else
           Edits[I].NewText := '';
 
@@ -469,17 +469,17 @@ begin
           if StartNode is TJSONObject then
           begin
             if TJSONObject(StartNode).FindPath('line') is TJSONNumber then
-              Edits[I].Range.StartPos.Line := TJSONNumber(TJSONObject(StartNode).FindPath('line')).Value;
+              Edits[I].Range.StartPos.Line := TJSONNumber(TJSONObject(StartNode).FindPath('line')).AsInt64;
             if TJSONObject(StartNode).FindPath('character') is TJSONNumber then
-              Edits[I].Range.StartPos.Character := TJSONNumber(TJSONObject(StartNode).FindPath('character')).Value;
+              Edits[I].Range.StartPos.Character := TJSONNumber(TJSONObject(StartNode).FindPath('character')).AsInt64;
           end;
 
           if EndNode is TJSONObject then
           begin
             if TJSONObject(EndNode).FindPath('line') is TJSONNumber then
-              Edits[I].Range.EndPos.Line := TJSONNumber(TJSONObject(EndNode).FindPath('line')).Value;
+              Edits[I].Range.EndPos.Line := TJSONNumber(TJSONObject(EndNode).FindPath('line')).AsInt64;
             if TJSONObject(EndNode).FindPath('character') is TJSONNumber then
-              Edits[I].Range.EndPos.Character := TJSONNumber(TJSONObject(EndNode).FindPath('character')).Value;
+              Edits[I].Range.EndPos.Character := TJSONNumber(TJSONObject(EndNode).FindPath('character')).AsInt64;
           end;
         end
         else
@@ -515,10 +515,10 @@ begin
   UriNode := TJSONObject(TextDoc).FindPath('uri');
   TextNode := TJSONObject(TextDoc).FindPath('text');
   if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).Value;
+    Uri := TJSONString(UriNode).AsInt64;
   HasText := (TextNode is TJSONString);
   if HasText then
-    Text := TJSONString(TextNode).Value
+    Text := TJSONString(TextNode).AsInt64
   else
     Text := '';
 
@@ -540,7 +540,7 @@ begin
     Exit;
   UriNode := TJSONObject(TextDoc).FindPath('uri');
   if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).Value;
+    Uri := TJSONString(UriNode).AsInt64;
 
   if Uri <> '' then
   begin
@@ -574,8 +574,8 @@ begin
         Item := TJSONArray(AddedNode).Items[I];
         if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
         begin
-          AddedList.Add(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
-          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
+          AddedList.Add(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
+          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
         end;
       end;
     end;
@@ -588,8 +588,8 @@ begin
         Item := TJSONArray(RemovedNode).Items[I];
         if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
         begin
-          RemovedList.Add(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
-          FWorkspaceFolders.Remove(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
+          RemovedList.Add(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
+          FWorkspaceFolders.Remove(TJSONString(TJSONObject(Item).FindPath('uri')).AsInt64);
         end;
       end;
     end;
@@ -640,12 +640,7 @@ begin
     if Msg.Kind = jrkRequest then
     begin
       Method := Msg.Method;
-      if Msg.Id.Kind = jikInt then
-        IdKey := IntToStr(Msg.Id.IntValue)
-      else if Msg.Id.Kind = jikString then
-        IdKey := Msg.Id.StrValue
-      else
-        IdKey := '';
+      IdKey := JsonRpcIdKey(Msg.Id);
 
       { Check initialization state }
       if (Method <> 'initialize') and (Method <> 'exit') and (FState = ssUninitialized) then
