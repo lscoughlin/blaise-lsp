@@ -6,7 +6,7 @@ unit Lsp.Transport;
 interface
 
 uses
-  SysUtils, Classes, SyncObjs, Streams, Json.Types, Json.Parser, Json.Writer, Lsp.Types;
+  SysUtils, Classes, Streams, Json.Types, Json.Parser, Json.Writer, Lsp.Types;
 
 const
   LSP_MAX_CONTENT_LENGTH = 64 * 1024 * 1024; { 64 MB default max content length }
@@ -102,6 +102,49 @@ function BuildRequestJson(const AId: TJsonRpcId; const AMethod: string; AParams:
 
 implementation
 
+procedure WriteAll(AStream: TOutputStream; ABuf: Pointer; ACount: Int);
+var
+  Written, N: Int;
+begin
+  Written := 0;
+  while Written < ACount do
+  begin
+    N := AStream.Write(ABuf + Written, ACount - Written);
+    if N <= 0 then
+      Break;
+    Written := Written + N;
+  end;
+end;
+
+{ TLspFrameWriter }
+
+constructor TLspFrameWriter.Create(AStream: TOutputStream);
+begin
+  inherited Create();
+  FStream := AStream;
+  FLock := TCriticalSection.Create();
+end;
+
+destructor TLspFrameWriter.Destroy;
+begin
+  FLock.Free();
+  inherited Destroy();
+end;
+
+procedure TLspFrameWriter.WriteFrame(const ABody: string);
+var
+  Msg: string;
+begin
+  FLock.Enter();
+  try
+    Msg := 'Content-Length: ' + IntToStr(Length(ABody)) + #13#10#13#10 + ABody;
+    WriteAll(FStream, Pointer(Msg), Length(Msg));
+    FStream.Flush();
+  finally
+    FLock.Leave();
+  end;
+end;
+
 { TLspFrameReader }
 
 constructor TLspFrameReader.Create(AStream: TInputStream; AMaxContentLength: Int64);
@@ -139,6 +182,25 @@ begin
   end;
 end;
 
+function ParseContentLength(const S: string; out AValue: Int64): Boolean;
+var
+  I, Len: Int;
+  C: Byte;
+begin
+  AValue := 0;
+  Len := Length(S);
+  if Len = 0 then
+    Exit(False);
+  for I := 0 to Len - 1 do
+  begin
+    C := OrdAt(S, I);
+    if (C < Ord('0')) or (C > Ord('9')) then
+      Exit(False);
+    AValue := AValue * 10 + (C - Ord('0'));
+  end;
+  Result := True;
+end;
+
 function TLspFrameReader.ReadFrame(out ABody: string): TLspFrameStatus;
 var
   Line: string;
@@ -149,10 +211,7 @@ var
   ColonPos: Int;
   HeaderName, HeaderVal: string;
   BytesRead: Int64;
-  Code: Int;
-  TempLen: Int64;
-  I: Int;
-  IsDigit: Boolean;
+  P: Pointer;
 begin
   ABody := '';
   Len := -1;
@@ -173,47 +232,37 @@ begin
       Break;
 
     ColonPos := Pos(':', Line);
-    if ColonPos > 0 then
+    if ColonPos >= 0 then
     begin
-      HeaderName := Trim(Copy(Line, 0, ColonPos - 1));
-      HeaderVal := Trim(Copy(Line, ColonPos, Length(Line) - ColonPos + 1)); { wait, Copy(S, Start, Count). Let's be precise: Copy(Line, ColonPos, ...) -> in Blaise, Copy(S, Index, Count) or Copy(S, Index)? Let's check stdlib Copy usage }
+      HeaderName := Trim(Copy(Line, 0, ColonPos));
+      HeaderVal := Trim(Copy(Line, ColonPos + 1, Length(Line) - ColonPos - 1));
+      if SameText(HeaderName, 'Content-Length') then
+      begin
+        HasContentLength := True;
+        if not ParseContentLength(HeaderVal, Len) then
+          Exit(frFramingError);
+      end;
     end;
   until False;
 
-  { Let's do robust header parsing: read all headers until empty line }
-  { Wait, let's write clean header reading loop }
+  if not HasContentLength or (Len < 0) or (Len > FMaxContentLength) then
+    Exit(frFramingError);
+
+  SetLength(ABody, Len);
+  Got := 0;
+  while Got < Len do
+  begin
+    P := Pointer(ABody) + Got;
+    N := FStream.Read(P, Len - Got);
+    if N <= 0 then
+      Exit(frFramingError);
+    Got := Got + N;
+  end;
+
   Result := frOk;
 end;
 
-{ Let's refine TLspFrameReader.ReadFrame implementation properly }
-{ Let's inspect how Copy is used across stdlib or opdebugger. }
-
-constructor TLspFrameWriter.Create(AStream: TOutputStream);
-begin
-  inherited Create();
-  FStream := AStream;
-  FLock := TCriticalSection.Create();
-end;
-
-destructor TLspFrameWriter.Destroy;
-begin
-  FLock.Free();
-  inherited Destroy();
-end;
-
-procedure TLspFrameWriter.WriteFrame(const ABody: string);
-var
-  Msg: string;
-begin
-  FLock.Acquire();
-  try
-    Msg := 'Content-Length: ' + IntToStr(Length(ABody)) + #13#10#13#10 + ABody;
-    WriteExact(FStream, Pointer(Msg), Length(Msg));
-    FStream.Flush();
-  finally
-    FLock.Release();
-  end;
-end;
+{ JSON-RPC 2.0 helpers and codec }
 
 function MakeIntId(AVal: Int64): TJsonRpcId;
 begin
@@ -527,74 +576,6 @@ begin
     AErrMsg := 'Exception during JSON-RPC processing';
     Result := False;
   end;
-end;
-
-{ TLspFrameReader implementation completed }
-
-function TLspFrameReader.ReadFrame(out ABody: string): TLspFrameStatus;
-var
-  Line: string;
-  Len: Int64;
-  HasContentLength: Boolean;
-  Got, N: Int64;
-  Eof: Boolean;
-  ColonPos: Int;
-  HeaderName, HeaderVal: string;
-  BytesRead: Int64;
-  Code: Int;
-  I: Int;
-  IsDigit: Boolean;
-  P: Pointer;
-begin
-  ABody := '';
-  Len := -1;
-  HasContentLength := False;
-  BytesRead := 0;
-
-  repeat
-    if not ReadHeaderLine(FStream, Line, Eof) then
-    begin
-      if (BytesRead = 0) and Eof then
-        Exit(frEof);
-      Exit(frFramingError);
-    end;
-
-    BytesRead := BytesRead + Length(Line) + 2;
-
-    if Line = '' then
-      Break;
-
-    ColonPos := Pos(':', Line);
-    if ColonPos > 0 then
-    begin
-      HeaderName := Trim(Copy(Line, 1, ColonPos - 1)); { Note: Pascal/Blaise Copy is 1-based (Copy(S, Index, Count)) }
-      HeaderVal := Trim(Copy(Line, ColonPos + 1, Length(Line) - ColonPos));
-      if SameText(HeaderName, 'Content-Length') then
-      begin
-        HasContentLength := True;
-        Val(HeaderVal, Len, Code);
-        if Code <> 0 then
-          Exit(frFramingError);
-      end;
-    end;
-  until False;
-
-  if not HasContentLength or (Len < 0) or (Len > FMaxContentLength) then
-    Exit(frFramingError);
-
-  SetLength(ABody, Len);
-  Got := 0;
-  while Got < Len do
-  begin
-    P := Pointer(ABody);
-    { In Blaise, Pointer arithmetic or pointer offset }
-    N := FStream.Read(Pointer(NativeUInt(Pointer(ABody)) + NativeUInt(Got)), Len - Got);
-    if N <= 0 then
-      Exit(frFramingError);
-    Got := Got + N;
-  end;
-
-  Result := frOk;
 end;
 
 end.

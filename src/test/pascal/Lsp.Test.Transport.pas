@@ -8,10 +8,8 @@ interface
 uses
   SysUtils, Classes, blaise.testing, Streams, Json.Types, Lsp.Types, Lsp.Transport;
 
-implementation
-
-{ Custom chunked input stream for testing fragmentation (e.g. 1-3 bytes per Read) }
 type
+  { Custom chunked input stream for testing fragmentation (e.g. 1-3 bytes per Read) }
   TChunkedInputStream = class(TInputStream)
   private
     FData: string;
@@ -19,28 +17,45 @@ type
     FChunkSize: Int;
   public
     constructor Create(const AData: string; AChunkSize: Int);
+    procedure Close; override;
     function Read(ABuffer: Pointer; ACount: Int): Int; override;
   end;
+
+  { Transport unit tests using TTestCase and published methods }
+  TTestLspTransport = class(TTestCase)
+  published
+    procedure TestTransportRoundTrip;
+    procedure TestTransportFragmented;
+    procedure TestTransportAdjacentFrames;
+    procedure TestTransportFramingErrors;
+    procedure TestJsonRpcCodec;
+  end;
+
+implementation
 
 constructor TChunkedInputStream.Create(const AData: string; AChunkSize: Int);
 begin
   inherited Create();
   FData := AData;
-  FPos := 1;
+  FPos := 0;
   FChunkSize := AChunkSize;
   if FChunkSize < 1 then
     FChunkSize := 1;
+end;
+
+procedure TChunkedInputStream.Close;
+begin
+  { no-op }
 end;
 
 function TChunkedInputStream.Read(ABuffer: Pointer; ACount: Int): Int;
 var
   Rem, ToRead: Int;
   I: Int;
-  SrcPtr: Pointer;
-  DstPtr: Pointer;
   SrcByte: Byte;
+  DestPtr: PByte;
 begin
-  Rem := Length(FData) - FPos + 1;
+  Rem := Length(FData) - FPos;
   if Rem <= 0 then
     Exit(0);
   ToRead := ACount;
@@ -49,16 +64,18 @@ begin
   if ToRead > Rem then
     ToRead := Rem;
 
+  DestPtr := PByte(ABuffer);
   for I := 0 to ToRead - 1 do
   begin
-    SrcByte := Byte(FData[FPos + I]);
-    Byte(Pointer(NativeUInt(ABuffer) + NativeUInt(I))^) := SrcByte;
+    SrcByte := Byte(OrdAt(FData, FPos + I));
+    DestPtr^ := SrcByte;
+    DestPtr := DestPtr + 1;
   end;
   FPos := FPos + ToRead;
   Result := ToRead;
 end;
 
-procedure TestTransportRoundTrip;
+procedure TTestLspTransport.TestTransportRoundTrip;
 var
   OutStream: TMemoryOutputStream;
   Writer: TLspFrameWriter;
@@ -74,7 +91,7 @@ begin
       Body := '{"jsonrpc":"2.0","method":"initialize","params":{}}';
       Writer.WriteFrame(Body);
 
-      InStream := TMemoryInputStream.Create(OutStream.GetBuffer(), OutStream.GetSize());
+      InStream := TMemoryInputStream.Create(OutStream.ToString());
       try
         Reader := TLspFrameReader.Create(InStream);
         Status := Reader.ReadFrame(ReadBody);
@@ -92,7 +109,7 @@ begin
   end;
 end;
 
-procedure TestTransportFragmented;
+procedure TTestLspTransport.TestTransportFragmented;
 var
   RawData, ReadBody: string;
   InStream: TChunkedInputStream;
@@ -100,13 +117,11 @@ var
   Status: TLspFrameStatus;
   Utf8Body: string;
 begin
-  { Non-ASCII UTF-8 bytes to verify byte count vs char count }
   Utf8Body := '{"content":"Hello, 世界! 🚀"}';
   RawData := 'Content-Length: ' + IntToStr(Length(Utf8Body)) + #13#10 +
              'Content-Type: application/vscode-jsonrpc; charset=utf-8' + #13#10#13#10 +
              Utf8Body;
 
-  { Fragmented stream returning 2 bytes at a time }
   InStream := TChunkedInputStream.Create(RawData, 2);
   try
     Reader := TLspFrameReader.Create(InStream);
@@ -119,7 +134,7 @@ begin
   end;
 end;
 
-procedure TestTransportAdjacentFrames;
+procedure TTestLspTransport.TestTransportAdjacentFrames;
 var
   RawData, Body1, Body2, ReadBody1, ReadBody2: string;
   InStream: TMemoryInputStream;
@@ -130,7 +145,7 @@ begin
   RawData := 'Content-Length: ' + IntToStr(Length(Body1)) + #13#10#13#10 + Body1 +
              'Content-Length: ' + IntToStr(Length(Body2)) + #13#10#13#10 + Body2;
 
-  InStream := TMemoryInputStream.Create(Pointer(RawData), Length(RawData));
+  InStream := TMemoryInputStream.Create(RawData);
   try
     Reader := TLspFrameReader.Create(InStream);
     AssertEquals('Frame 1 ok', Ord(frOk), Ord(Reader.ReadFrame(ReadBody1)));
@@ -146,7 +161,7 @@ begin
   end;
 end;
 
-procedure TestTransportFramingErrors;
+procedure TTestLspTransport.TestTransportFramingErrors;
 var
   RawData, ReadBody: string;
   InStream: TMemoryInputStream;
@@ -154,7 +169,7 @@ var
 begin
   { Oversized Content-Length }
   RawData := 'Content-Length: 1000000000' + #13#10#13#10 + '{}';
-  InStream := TMemoryInputStream.Create(Pointer(RawData), Length(RawData));
+  InStream := TMemoryInputStream.Create(RawData);
   try
     Reader := TLspFrameReader.Create(InStream, 1024);
     AssertEquals('Oversized should error', Ord(frFramingError), Ord(Reader.ReadFrame(ReadBody)));
@@ -165,7 +180,7 @@ begin
 
   { Missing Content-Length }
   RawData := 'Content-Type: application/json' + #13#10#13#10 + '{}';
-  InStream := TMemoryInputStream.Create(Pointer(RawData), Length(RawData));
+  InStream := TMemoryInputStream.Create(RawData);
   try
     Reader := TLspFrameReader.Create(InStream);
     AssertEquals('Missing Content-Length should error', Ord(frFramingError), Ord(Reader.ReadFrame(ReadBody)));
@@ -176,7 +191,7 @@ begin
 
   { Negative Content-Length }
   RawData := 'Content-Length: -5' + #13#10#13#10 + '{}';
-  InStream := TMemoryInputStream.Create(Pointer(RawData), Length(RawData));
+  InStream := TMemoryInputStream.Create(RawData);
   try
     Reader := TLspFrameReader.Create(InStream);
     AssertEquals('Negative Content-Length should error', Ord(frFramingError), Ord(Reader.ReadFrame(ReadBody)));
@@ -187,7 +202,7 @@ begin
 
   { Truncated body }
   RawData := 'Content-Length: 50' + #13#10#13#10 + 'short';
-  InStream := TMemoryInputStream.Create(Pointer(RawData), Length(RawData));
+  InStream := TMemoryInputStream.Create(RawData);
   try
     Reader := TLspFrameReader.Create(InStream);
     AssertEquals('Truncated body should error', Ord(frFramingError), Ord(Reader.ReadFrame(ReadBody)));
@@ -197,7 +212,7 @@ begin
   end;
 end;
 
-procedure TestJsonRpcCodec;
+procedure TTestLspTransport.TestJsonRpcCodec;
 var
   Msg: TJsonRpcMessage;
   ErrCode: Int32;
@@ -260,10 +275,6 @@ begin
 end;
 
 initialization
-  RegisterTest('Lsp.Transport', @TestTransportRoundTrip);
-  RegisterTest('Lsp.Transport.Fragmented', @TestTransportFragmented);
-  RegisterTest('Lsp.Transport.Adjacent', @TestTransportAdjacentFrames);
-  RegisterTest('Lsp.Transport.Errors', @TestTransportFramingErrors);
-  RegisterTest('Lsp.JsonRpc.Codec', @TestJsonRpcCodec);
+  RegisterTest(TTestLspTransport);
 
 end.
