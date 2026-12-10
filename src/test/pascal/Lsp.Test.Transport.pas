@@ -244,7 +244,7 @@ begin
   JsonStr := BuildResponseJson(Id, nil);
   AssertTrue('Parse response', ParseJsonRpcMessage(JsonStr, Msg, ErrCode, ErrMsg));
   AssertEquals('Kind response', Ord(jrkResponse), Ord(Msg.Kind));
-  AssertTrue('Result is null', (Msg.Result = nil) or Msg.Result.IsNull);
+  AssertTrue('Result is null', (Msg.Result = nil) or Msg.Result.IsNull());
   if Msg.Result <> nil then
     Msg.Result.Free();
 
