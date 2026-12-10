@@ -827,6 +827,8 @@ var
   Text: string;
   Defines: TStringList;
   Overlays: TDictionary<string, string>;
+  Contexts: TList<TCompilationContext>;
+  Dependents: TStringList;
 begin
   FLock.Enter();
   try
@@ -864,7 +866,7 @@ begin
         { We can find context from project graph if available }
         if FProjectGraph <> nil then
         begin
-          var Contexts := FProjectGraph.FindContextsForFile(Doc.FilePath);
+          Contexts := FProjectGraph.FindContextsForFile(Doc.FilePath);
           try
             if Contexts.Count > 0 then
               Context := Contexts[0];
@@ -895,7 +897,7 @@ begin
             begin
               { Interface edit: invalidate dependents }
               FLastReanalysedCount := 1; { + dependents }
-              var Dependents := FUnitGraph.GetTransitiveDependents(NewFacts.UnitName);
+              Dependents := FUnitGraph.GetTransitiveDependents(NewFacts.UnitName);
               try
                 FLastReanalysedCount := 1 + Dependents.Count;
               finally
