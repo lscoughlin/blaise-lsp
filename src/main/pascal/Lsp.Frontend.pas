@@ -879,6 +879,12 @@ begin
         if AContext.TestSourceDir <> '' then
           SearchPaths.Add(AContext.TestSourceDir);
       end;
+      { Standalone buffers outside any project context: fall back to the
+        analysed file's own directory so sibling units resolve through disk
+        or the open-buffer overlays. }
+      if (AFilePath <> '') and
+        (SearchPaths.IndexOf(ExtractFileDir(AFilePath)) < 0) then
+        SearchPaths.Add(ExtractFileDir(AFilePath));
 
       if AContext <> nil then
         Loader := TUnitLoader.Create(SearchPaths, AContext.Defines)
