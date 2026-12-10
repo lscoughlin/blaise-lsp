@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>blaise-lsp</name>
+  <version>0.1.0-SNAPSHOT</version>
+  <license>BSD-3-Clause</license>
+
+  <build>
+    <packaging>application</packaging>
+    <mainSource>BlaiseLsp.pas</mainSource>
+    <outputDirectory>target</outputDirectory>
+    <executableName>blaise-lsp</executableName>
+
+    <manualUnitPaths>true</manualUnitPaths>
+    <unitPaths>
+      <path>src/main/pascal</path>
+      <path>src/test/pascal</path>
+      <path>../blaise/compiler/src/main/pascal</path>
+      <path>../blaise/stdlib/src/main/pascal</path>
+    </unitPaths>
+  </build>
+
+  <compilers>
+    <compiler>
+      <name>blaise</name>
+      <minimumVersion>0.17.0-SNAPSHOT</minimumVersion>
+    </compiler>
+  </compilers>
+
+  <test>
+    <framework>blaise</framework>
+    <testSource>TestRunner.pas</testSource>
+  </test>
+
+  <profiles>
+    <profile>
+      <id>debug</id>
+      <defines>
+        <define>DEBUG</define>
+      </defines>
+      <compilerOptions>
+        <option>--debug</option>
+        <option>--debug-opdf</option>
+      </compilerOptions>
+    </profile>
+
+    <profile>
+      <id>release</id>
+      <defines>
+        <define>RELEASE</define>
+      </defines>
+    </profile>
+  </profiles>
+</project>
