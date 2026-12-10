@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///demo.pas","languageId":"blaise","version":1,"text":"unit Demo;"}}}
