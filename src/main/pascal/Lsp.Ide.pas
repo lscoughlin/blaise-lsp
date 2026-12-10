@@ -18,6 +18,7 @@ interface
 uses
   SysUtils, Classes, Generics.Collections, Json.Types,
   Lsp.Types, Lsp.Server, Lsp.Analysis, Lsp.Frontend, Lsp.Facts, Lsp.Project,
+  Lsp.Text,
   Lsp.Ide.Outline, Lsp.Ide.Inspect, Lsp.Ide.Complete, Lsp.Ide.Navigate,
   Lsp.Ide.Occurrences, Lsp.Protocol.Diagnostics;
 
