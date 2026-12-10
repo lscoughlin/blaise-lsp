@@ -171,7 +171,7 @@ begin
           Item := TJSONArray(GenEncArr).Items[I];
           if Item is TJSONString then
           begin
-            EncStr := TJSONString(Item).AsInt64;
+            EncStr := TJSONString(Item).AsString;
             if EncStr = 'utf-8' then
             begin
               FPositionEncoding := peUtf8;
@@ -262,13 +262,13 @@ begin
     
     RootUriNode := TJSONObject(AParams).FindPath('rootUri');
     if RootUriNode is TJSONString then
-      FRootUri := TJSONString(RootUriNode).AsInt64;
+      FRootUri := TJSONString(RootUriNode).AsString;
       
     if FRootUri = '' then
     begin
       RootPathNode := TJSONObject(AParams).FindPath('rootPath');
       if RootPathNode is TJSONString then
-        FRootUri := FilePathToUri(TJSONString(RootPathNode).AsInt64);
+        FRootUri := FilePathToUri(TJSONString(RootPathNode).AsString);
     end;
 
     FoldersNode := TJSONObject(AParams).FindPath('workspaceFolders');
@@ -356,7 +356,7 @@ begin
     if IdNode is TJSONNumber then
       IdKey := IntToStr(TJSONNumber(IdNode).AsInt64)
     else if IdNode is TJSONString then
-      IdKey := TJSONString(IdNode).AsInt64;
+      IdKey := TJSONString(IdNode).AsString;
 
     if IdKey <> '' then
     begin
@@ -394,15 +394,15 @@ begin
   TextNode := TJSONObject(TextDoc).FindPath('text');
 
   if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).AsInt64;
+    Uri := TJSONString(UriNode).AsString;
   if LangNode is TJSONString then
-    LangId := TJSONString(LangNode).AsInt64;
+    LangId := TJSONString(LangNode).AsString;
   if VersionNode is TJSONNumber then
     Version := TJSONNumber(VersionNode).AsInt64
   else
     Version := 0;
   if TextNode is TJSONString then
-    Text := TJSONString(TextNode).AsInt64;
+    Text := TJSONString(TextNode).AsString;
 
   if Uri <> '' then
   begin
@@ -436,7 +436,7 @@ begin
   VersionNode := TJSONObject(TextDoc).FindPath('version');
 
   if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).AsInt64;
+    Uri := TJSONString(UriNode).AsString;
   if VersionNode is TJSONNumber then
     Version := TJSONNumber(VersionNode).AsInt64
   else
@@ -455,7 +455,7 @@ begin
         NewTextNode := TJSONObject(Item).FindPath('text');
         
         if NewTextNode is TJSONString then
-          Edits[I].NewText := TJSONString(NewTextNode).AsInt64
+          Edits[I].NewText := TJSONString(NewTextNode).AsString
         else
           Edits[I].NewText := '';
 
@@ -515,10 +515,10 @@ begin
   UriNode := TJSONObject(TextDoc).FindPath('uri');
   TextNode := TJSONObject(TextDoc).FindPath('text');
   if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).AsInt64;
+    Uri := TJSONString(UriNode).AsString;
   HasText := (TextNode is TJSONString);
   if HasText then
-    Text := TJSONString(TextNode).AsInt64
+    Text := TJSONString(TextNode).AsString
   else
     Text := '';
 
@@ -540,7 +540,7 @@ begin
     Exit;
   UriNode := TJSONObject(TextDoc).FindPath('uri');
   if UriNode is TJSONString then
-    Uri := TJSONString(UriNode).AsInt64;
+    Uri := TJSONString(UriNode).AsString;
 
   if Uri <> '' then
   begin
