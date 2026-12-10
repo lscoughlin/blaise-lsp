@@ -2,7 +2,7 @@ program BlaiseLsp;
 
 uses
   SysUtils, Classes, Streams,
-  Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server;
+  Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server, Lsp.Ide.Outline;
 
 procedure PrintUsage;
 begin
@@ -46,6 +46,7 @@ begin
     try
       Server := TLspServer.Create(InStream, OutStream, nil);
       try
+        Server.Handler := TOutlineHandler.Create(Server);
         WriteLn(StdErr, 'blaise-lsp server starting on stdio...');
         ExitCode := Server.Run();
         WriteLn(StdErr, 'blaise-lsp server exited with code ' + IntToStr(ExitCode));
