@@ -7,7 +7,9 @@ uses
   Lsp.Test.Text,
   Lsp.Test.Format,
   Lsp.Test.Project,
-  Lsp.Test.Server;
+  Lsp.Test.Server,
+  Lsp.Test.Analysis,
+  Lsp.Test.Frontend;
 
 implementation
 

@@ -28,6 +28,7 @@ type
     FInterfaceUses: TDictionary<string, TStringList>;
     FImplementationUses: TDictionary<string, TStringList>;
     FUnitEdges: TDictionary<string, TList<TUsesEdge>>;
+    procedure FreeOwnedEdgeLists;
   public
     constructor Create;
     destructor Destroy; override;
@@ -60,6 +61,7 @@ type
     FUnitGraph: TUnitGraph;
     FSemanticsMap: TDictionary<string, TFileSemanticFacts>;
     FSyntaxMap: TDictionary<TFileId, TFileSyntaxFacts>;
+    function EachFactsKeys: TList<string>;
   public
     constructor Create(ARevision: Int64; AProjectGraph: TProjectGraph; AStore: TDocumentStore;
       AUnitGraph: TUnitGraph; ASyntaxMap: TDictionary<TFileId, TFileSyntaxFacts>;
@@ -111,6 +113,7 @@ type
 
     function BuildSyntaxKey(AFileId: TFileId; ATextRev: Int64; const AConfigHash: string): string;
     function BuildSemanticKey(const AContextId: string; AFileId: TFileId): string;
+    procedure AnalyseDocumentLocked(AFileId: TFileId);
   public
     constructor Create(AFrontend: IAnalysisFrontend = nil);
     destructor Destroy; override;
@@ -148,17 +151,39 @@ begin
   FUnitEdges := TDictionary<string, TList<TUsesEdge>>.Create();
 end;
 
-destructor TUnitGraph.Destroy;
+procedure TUnitGraph.FreeOwnedEdgeLists;
 var
-  Pair: TPair<string, TStringList>;
-  EdgePair: TPair<string, TList<TUsesEdge>>;
+  OwnedLists: TList<TStringList>;
+  OwnedEdgeLists: TList<TList<TUsesEdge>>;
+  L: TStringList;
+  EL: TList<TUsesEdge>;
 begin
-  for Pair in FInterfaceUses do
-    Pair.Value.Free();
-  for Pair in FImplementationUses do
-    Pair.Value.Free();
-  for EdgePair in FUnitEdges do
-    EdgePair.Value.Free();
+  OwnedLists := FInterfaceUses.Values();
+  try
+    for L in OwnedLists do
+      L.Free();
+  finally
+    OwnedLists.Free();
+  end;
+  OwnedLists := FImplementationUses.Values();
+  try
+    for L in OwnedLists do
+      L.Free();
+  finally
+    OwnedLists.Free();
+  end;
+  OwnedEdgeLists := FUnitEdges.Values();
+  try
+    for EL in OwnedEdgeLists do
+      EL.Free();
+  finally
+    OwnedEdgeLists.Free();
+  end;
+end;
+
+destructor TUnitGraph.Destroy;
+begin
+  FreeOwnedEdgeLists();
   FInterfaceUses.Free();
   FImplementationUses.Free();
   FUnitEdges.Free();
@@ -167,16 +192,8 @@ begin
 end;
 
 procedure TUnitGraph.Clear;
-var
-  Pair: TPair<string, TStringList>;
-  EdgePair: TPair<string, TList<TUsesEdge>>;
 begin
-  for Pair in FInterfaceUses do
-    Pair.Value.Free();
-  for Pair in FImplementationUses do
-    Pair.Value.Free();
-  for EdgePair in FUnitEdges do
-    EdgePair.Value.Free();
+  FreeOwnedEdgeLists();
   FInterfaceUses.Clear();
   FImplementationUses.Clear();
   FUnitEdges.Clear();
@@ -317,23 +334,30 @@ end;
 function TUnitGraph.GetDirectDependents(const AUnitName: string): TStringList;
 var
   Target: string;
-  Pair: TPair<string, TStringList>;
-  I: Int;
+  KeyList: TList<string>;
   U: string;
 begin
   Result := TStringList.Create();
   Target := UpperCase(AUnitName);
-  for Pair in FInterfaceUses do
-  begin
-    U := Pair.Key;
-    if Pair.Value.IndexOf(Target) >= 0 then
-      Result.Add(U);
+  KeyList := FInterfaceUses.Keys();
+  try
+    for U in KeyList do
+    begin
+      if FInterfaceUses[U].IndexOf(Target) >= 0 then
+        Result.Add(U);
+    end;
+  finally
+    KeyList.Free();
   end;
-  for Pair in FImplementationUses do
-  begin
-    U := Pair.Key;
-    if (Result.IndexOf(U) < 0) and (Pair.Value.IndexOf(Target) >= 0) then
-      Result.Add(U);
+  KeyList := FImplementationUses.Keys();
+  try
+    for U in KeyList do
+    begin
+      if (Result.IndexOf(U) < 0) and (FImplementationUses[U].IndexOf(Target) >= 0) then
+        Result.Add(U);
+    end;
+  finally
+    KeyList.Free();
   end;
 end;
 
@@ -343,8 +367,7 @@ var
   Visited: TDictionary<string, Boolean>;
   Queue: TList<string>;
   Curr: string;
-  Pair: TPair<string, TStringList>;
-  I: Int;
+  KeyList: TList<string>;
   U: string;
 begin
   Result := TStringList.Create();
@@ -360,18 +383,22 @@ begin
       Curr := Queue[0];
       Queue.Delete(0);
 
-      for Pair in FInterfaceUses do
-      begin
-        U := Pair.Key;
-        if Pair.Value.IndexOf(Curr) >= 0 then
+      KeyList := FInterfaceUses.Keys();
+      try
+        for U in KeyList do
         begin
-          if not Visited.ContainsKey(U) then
+          if FInterfaceUses[U].IndexOf(Curr) >= 0 then
           begin
-            Visited[U] := True;
-            Queue.Add(U);
-            Result.Add(U);
+            if not Visited.ContainsKey(U) then
+            begin
+              Visited[U] := True;
+              Queue.Add(U);
+              Result.Add(U);
+            end;
           end;
         end;
+      finally
+        KeyList.Free();
       end;
     end;
   finally
@@ -386,7 +413,8 @@ var
   UName, PascalName: string;
   I: Int;
   Dir, Candidate: string;
-  Pair: TPair<string, string>;
+  OverlayKeys: TList<string>;
+  OKey: string;
 begin
   ASourcePath := '';
   AObjectPath := '';
@@ -396,13 +424,18 @@ begin
   { Check overlays }
   if AOverlays <> nil then
   begin
-    for Pair in AOverlays do
-    begin
-      if SameText(ExtractFileName(Pair.Key), PascalName) or SameText(ExtractFileName(Pair.Key), UName) then
+    OverlayKeys := AOverlays.Keys();
+    try
+      for OKey in OverlayKeys do
       begin
-        ASourcePath := Pair.Key;
-        Exit(True);
+        if SameText(ExtractFileName(OKey), PascalName) or SameText(ExtractFileName(OKey), UName) then
+        begin
+          ASourcePath := OKey;
+          Exit(True);
+        end;
       end;
+    finally
+      OverlayKeys.Free();
     end;
   end;
 
@@ -570,34 +603,54 @@ end;
 
 function TAnalysisSnapshot.GetSemantics(AFileId: TFileId; ACancel: TCancelToken = nil): TFileSemanticFacts;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
+  Facts: TFileSemanticFacts;
 begin
   if (ACancel <> nil) and ACancel.IsCancelled() then
     Exit(nil);
-  for Pair in FSemanticsMap do
-  begin
-    if Pair.Value.FileId = AFileId then
-      Exit(Pair.Value);
+  SemKeys := FSemanticsMap.Keys();
+  try
+    for SKey in SemKeys do
+    begin
+      Facts := FSemanticsMap[SKey];
+      if Facts.FileId = AFileId then
+        Exit(Facts);
+    end;
+  finally
+    SemKeys.Free();
   end;
   Result := nil;
 end;
 
 function TAnalysisSnapshot.GetAllFileIds(): TList<TFileId>;
 var
+  IdKeys: TList<TFileId>;
   Key: TFileId;
 begin
   Result := TList<TFileId>.Create();
-  for Key in FSyntaxMap.Keys do
-    Result.Add(Key);
+  IdKeys := FSyntaxMap.Keys();
+  try
+    for Key in IdKeys do
+      Result.Add(Key);
+  finally
+    IdKeys.Free();
+  end;
 end;
 
 function TAnalysisSnapshot.GetAllSemantics(): TList<TFileSemanticFacts>;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
 begin
   Result := TList<TFileSemanticFacts>.Create();
-  for Pair in FSemanticsMap do
-    Result.Add(Pair.Value);
+  SemKeys := FSemanticsMap.Keys();
+  try
+    for SKey in SemKeys do
+      Result.Add(FSemanticsMap[SKey]);
+  finally
+    SemKeys.Free();
+  end;
 end;
 
 function TAnalysisSnapshot.GetDiagnosticsResultId(AFileId: TFileId): string;
@@ -640,123 +693,182 @@ begin
   end;
 end;
 
+function TAnalysisSnapshot.EachFactsKeys: TList<string>;
+begin
+  Result := FSemanticsMap.Keys();
+end;
+
 function TAnalysisSnapshot.FindDeclByKey(const ADeclKey: string; out ADecl: TSemanticDecl): Boolean;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
 begin
-  for Pair in FSemanticsMap do
-  begin
-    if Pair.Value.FindDeclByKey(ADeclKey, ADecl) then
-      Exit(True);
+  SemKeys := EachFactsKeys();
+  try
+    for SKey in SemKeys do
+    begin
+      if FSemanticsMap[SKey].FindDeclByKey(ADeclKey, ADecl) then
+        Exit(True);
+    end;
+  finally
+    SemKeys.Free();
   end;
   Result := False;
 end;
 
 function TAnalysisSnapshot.FindAllRefsToDecl(const ADeclKey: string): TList<TSemanticRef>;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
+  Facts: TFileSemanticFacts;
   I: Int;
   Ref: TSemanticRef;
 begin
   Result := TList<TSemanticRef>.Create();
-  for Pair in FSemanticsMap do
-  begin
-    for I := 0 to Pair.Value.Refs.Count - 1 do
+  SemKeys := EachFactsKeys();
+  try
+    for SKey in SemKeys do
     begin
-      Ref := Pair.Value.Refs[I];
-      if Ref.TargetDeclKey = ADeclKey then
-        Result.Add(Ref);
+      Facts := FSemanticsMap[SKey];
+      for I := 0 to Facts.Refs.Count - 1 do
+      begin
+        Ref := Facts.Refs[I];
+        if Ref.TargetDeclKey = ADeclKey then
+          Result.Add(Ref);
+      end;
     end;
+  finally
+    SemKeys.Free();
   end;
 end;
 
 function TAnalysisSnapshot.FindAllDeclsByName(const AQuery: string): TList<TSemanticDecl>;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
+  Facts: TFileSemanticFacts;
   I: Int;
   Decl: TSemanticDecl;
 begin
   Result := TList<TSemanticDecl>.Create();
-  for Pair in FSemanticsMap do
-  begin
-    for I := 0 to Pair.Value.Decls.Count - 1 do
+  SemKeys := EachFactsKeys();
+  try
+    for SKey in SemKeys do
     begin
-      Decl := Pair.Value.Decls[I];
-      if SameText(Decl.Name, AQuery) then
-        Result.Add(Decl);
+      Facts := FSemanticsMap[SKey];
+      for I := 0 to Facts.Decls.Count - 1 do
+      begin
+        Decl := Facts.Decls[I];
+        if SameText(Decl.Name, AQuery) then
+          Result.Add(Decl);
+      end;
     end;
+  finally
+    SemKeys.Free();
   end;
 end;
 
 function TAnalysisSnapshot.FindIncomingCalls(const ACalleeKey: string): TList<TSemanticCallEdge>;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
+  Facts: TFileSemanticFacts;
   I: Int;
   Edge: TSemanticCallEdge;
 begin
   Result := TList<TSemanticCallEdge>.Create();
-  for Pair in FSemanticsMap do
-  begin
-    for I := 0 to Pair.Value.CallEdges.Count - 1 do
+  SemKeys := EachFactsKeys();
+  try
+    for SKey in SemKeys do
     begin
-      Edge := Pair.Value.CallEdges[I];
-      if Edge.CalleeDeclKey = ACalleeKey then
-        Result.Add(Edge);
+      Facts := FSemanticsMap[SKey];
+      for I := 0 to Facts.CallEdges.Count - 1 do
+      begin
+        Edge := Facts.CallEdges[I];
+        if Edge.CalleeDeclKey = ACalleeKey then
+          Result.Add(Edge);
+      end;
     end;
+  finally
+    SemKeys.Free();
   end;
 end;
 
 function TAnalysisSnapshot.FindOutgoingCalls(const ACallerKey: string): TList<TSemanticCallEdge>;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
+  Facts: TFileSemanticFacts;
   I: Int;
   Edge: TSemanticCallEdge;
 begin
   Result := TList<TSemanticCallEdge>.Create();
-  for Pair in FSemanticsMap do
-  begin
-    for I := 0 to Pair.Value.CallEdges.Count - 1 do
+  SemKeys := EachFactsKeys();
+  try
+    for SKey in SemKeys do
     begin
-      Edge := Pair.Value.CallEdges[I];
-      if Edge.CallerDeclKey = ACallerKey then
-        Result.Add(Edge);
+      Facts := FSemanticsMap[SKey];
+      for I := 0 to Facts.CallEdges.Count - 1 do
+      begin
+        Edge := Facts.CallEdges[I];
+        if Edge.CallerDeclKey = ACallerKey then
+          Result.Add(Edge);
+      end;
     end;
+  finally
+    SemKeys.Free();
   end;
 end;
 
 function TAnalysisSnapshot.FindSupertypes(const ATypeKey: string): TList<TSemanticTypeRel>;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
+  Facts: TFileSemanticFacts;
   I: Int;
   Rel: TSemanticTypeRel;
 begin
   Result := TList<TSemanticTypeRel>.Create();
-  for Pair in FSemanticsMap do
-  begin
-    for I := 0 to Pair.Value.TypeRels.Count - 1 do
+  SemKeys := EachFactsKeys();
+  try
+    for SKey in SemKeys do
     begin
-      Rel := Pair.Value.TypeRels[I];
-      if Rel.SubTypeKey = ATypeKey then
-        Result.Add(Rel);
+      Facts := FSemanticsMap[SKey];
+      for I := 0 to Facts.TypeRels.Count - 1 do
+      begin
+        Rel := Facts.TypeRels[I];
+        if Rel.SubTypeKey = ATypeKey then
+          Result.Add(Rel);
+      end;
     end;
+  finally
+    SemKeys.Free();
   end;
 end;
 
 function TAnalysisSnapshot.FindSubtypes(const ATypeKey: string): TList<TSemanticTypeRel>;
 var
-  Pair: TPair<string, TFileSemanticFacts>;
+  SemKeys: TList<string>;
+  SKey: string;
+  Facts: TFileSemanticFacts;
   I: Int;
   Rel: TSemanticTypeRel;
 begin
   Result := TList<TSemanticTypeRel>.Create();
-  for Pair in FSemanticsMap do
-  begin
-    for I := 0 to Pair.Value.TypeRels.Count - 1 do
+  SemKeys := EachFactsKeys();
+  try
+    for SKey in SemKeys do
     begin
-      Rel := Pair.Value.TypeRels[I];
-      if Rel.SuperTypeKey = ATypeKey then
-        Result.Add(Rel);
+      Facts := FSemanticsMap[SKey];
+      for I := 0 to Facts.TypeRels.Count - 1 do
+      begin
+        Rel := Facts.TypeRels[I];
+        if Rel.SuperTypeKey = ATypeKey then
+          Result.Add(Rel);
+      end;
     end;
+  finally
+    SemKeys.Free();
   end;
 end;
 
@@ -782,16 +894,28 @@ end;
 
 destructor TAnalysisHost.Destroy;
 var
-  Pair: TPair<string, TFileSyntaxFacts>;
-  SemPair: TPair<string, TSemanticCacheEntry>;
+  SyntaxVals: TList<TFileSyntaxFacts>;
+  SemVals: TList<TSemanticCacheEntry>;
+  Syn: TFileSyntaxFacts;
+  Entry: TSemanticCacheEntry;
 begin
   FLock.Enter();
   try
-    for Pair in FSyntaxCache do
-      Pair.Value.Free();
+    SyntaxVals := FSyntaxCache.Values();
+    try
+      for Syn in SyntaxVals do
+        Syn.Free();
+    finally
+      SyntaxVals.Free();
+    end;
     FSyntaxCache.Free();
-    for SemPair in FSemanticCache do
-      SemPair.Value.Free();
+    SemVals := FSemanticCache.Values();
+    try
+      for Entry in SemVals do
+        Entry.Free();
+    finally
+      SemVals.Free();
+    end;
     FSemanticCache.Free();
     FUnitGraph.Free();
     FProjectGraph.Free();
@@ -813,10 +937,11 @@ begin
   Result := AContextId + ':' + IntToStr(AFileId);
 end;
 
-function TAnalysisHost.ApplyDocumentChange(const AUri: string; AVersion: Int64;
-  const AChanges: array of TTextContentChange; AEncoding: TPositionEncoding; out AError: string): Boolean;
+{ Parse and analyse one open document, refreshing caches, fingerprints and
+  the unit graph. Caller must hold FLock. Shared by open (initial facts) and
+  change (incremental reanalysis). }
+procedure TAnalysisHost.AnalyseDocumentLocked(AFileId: TFileId);
 var
-  FileId: TFileId;
   Doc: TDocumentRecord;
   Context: TCompilationContext;
   Ambiguous: Boolean;
@@ -830,17 +955,9 @@ var
   Contexts: TList<TCompilationContext>;
   Dependents: TStringList;
 begin
-  FLock.Enter();
-  try
-    Inc(FRevision);
-    Result := FStore.DidChange(AUri, AVersion, AChanges, AEncoding, AError);
-    if not Result then
-      Exit(False);
-
-    FileId := FStore.FindByUri(AUri);
-    Doc := FStore.GetDocument(FileId);
+    Doc := FStore.GetDocument(AFileId);
     if Doc = nil then
-      Exit(True);
+      Exit;
 
     Overlays := TDictionary<string, string>.Create();
     try
@@ -852,12 +969,12 @@ begin
         Inc(FTotalSyntaxParses);
         Syntax := nil;
         if FFrontend <> nil then
-          Syntax := FFrontend.ParseFileSyntax(FileId, Doc.FilePath, Doc.Text, Doc.Version, Defines, Overlays);
+          Syntax := FFrontend.ParseFileSyntax(AFileId, Doc.FilePath, Doc.Text, Doc.Version, Defines, Overlays);
         
         if Syntax <> nil then
         begin
-          FSyntaxCache[BuildSyntaxKey(FileId, Doc.Version, 'default')] := Syntax;
-          FUnitGraph.AddUnitEdges(Syntax.ModuleName, FileId, Syntax.UsesEdges);
+          FSyntaxCache[BuildSyntaxKey(AFileId, Doc.Version, 'default')] := Syntax;
+          FUnitGraph.AddUnitEdges(Syntax.ModuleName, AFileId, Syntax.UsesEdges);
         end;
 
         { Analyse semantics or check fingerprint }
@@ -875,10 +992,13 @@ begin
           end;
         end;
 
-        SemKey := BuildSemanticKey(IfThen(Context <> nil, Context.ContextId, 'default'), FileId);
+        if Context <> nil then
+          SemKey := BuildSemanticKey(Context.ContextId, AFileId)
+        else
+          SemKey := BuildSemanticKey('default', AFileId);
         Inc(FTotalSemanticAnalyses);
         if FFrontend <> nil then
-          NewFacts := FFrontend.AnalyseFileSemantics(FileId, Doc.FilePath, Doc.Text, Context, Overlays, FRevision)
+          NewFacts := FFrontend.AnalyseFileSemantics(AFileId, Doc.FilePath, Doc.Text, Context, Overlays, FRevision)
         else
           NewFacts := nil;
 
@@ -920,6 +1040,26 @@ begin
     finally
       Overlays.Free();
     end;
+end;
+
+function TAnalysisHost.ApplyDocumentChange(const AUri: string; AVersion: Int64;
+  const AChanges: array of TTextContentChange; AEncoding: TPositionEncoding; out AError: string): Boolean;
+var
+  FileId: TFileId;
+  Doc: TDocumentRecord;
+begin
+  FLock.Enter();
+  try
+    Inc(FRevision);
+    Result := FStore.DidChange(AUri, AVersion, AChanges, AEncoding, AError);
+    if not Result then
+      Exit(False);
+
+    FileId := FStore.FindByUri(AUri);
+    Doc := FStore.GetDocument(FileId);
+    if Doc = nil then
+      Exit(True);
+    AnalyseDocumentLocked(FileId);
   finally
     FLock.Leave();
   end;
@@ -931,6 +1071,7 @@ begin
   try
     Inc(FRevision);
     Result := FStore.DidOpen(AUri, ALanguageId, AVersion, AText);
+    AnalyseDocumentLocked(Result);
   finally
     FLock.Leave();
   end;
@@ -996,7 +1137,7 @@ begin
   end;
 end;
 
-function TAnalysisHost.ApplyConfigChange(AConfig: TWorkspaceConfig): Boolean
+function TAnalysisHost.ApplyConfigChange(AConfig: TWorkspaceConfig): Boolean;
 begin
   FLock.Enter();
   try
@@ -1011,23 +1152,27 @@ function TAnalysisHost.CreateSnapshot(): TAnalysisSnapshot;
 var
   SyntaxCopy: TDictionary<TFileId, TFileSyntaxFacts>;
   SemCopy: TDictionary<string, TFileSemanticFacts>;
-  Pair: TPair<string, TSemanticCacheEntry>;
-  SyntaxPair: TPair<string, TFileSyntaxFacts>;
+  CacheKeys: TList<string>;
+  SKey: string;
+  Entry: TSemanticCacheEntry;
 begin
   FLock.Enter();
   try
     SyntaxCopy := TDictionary<TFileId, TFileSyntaxFacts>.Create();
     SemCopy := TDictionary<string, TFileSemanticFacts>.Create();
 
-    for SyntaxPair in FSyntaxCache do
-    begin
-      { We can share immutable facts references or copy }
-    end;
-
-    for Pair in FSemanticCache do
-    begin
-      if Pair.Value.Facts <> nil then
-        SemCopy[Pair.Key] := Pair.Value.Facts;
+    { Syntax facts stay in the document store for this slice; the snapshot
+      shares the live syntax references. Semantic facts are copied by key. }
+    CacheKeys := FSemanticCache.Keys();
+    try
+      for SKey in CacheKeys do
+      begin
+        Entry := FSemanticCache[SKey];
+        if Entry.Facts <> nil then
+          SemCopy[SKey] := Entry.Facts;
+      end;
+    finally
+      CacheKeys.Free();
     end;
 
     Result := TAnalysisSnapshot.Create(FRevision, FProjectGraph, FStore, FUnitGraph, SyntaxCopy, SemCopy);

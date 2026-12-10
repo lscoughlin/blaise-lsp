@@ -6,9 +6,8 @@ unit Lsp.Test.Frontend;
 interface
 
 uses
-  SysUtils, Classes, Generics.Collections,
-  Lsp.Types, Lsp.Facts, Lsp.Project, Lsp.Frontend,
-  TestFramework;
+  SysUtils, Classes, Generics.Collections, blaise.testing,
+  Lsp.Types, Lsp.Facts, Lsp.Project, Lsp.Frontend;
 
 type
   TTestLspFrontend = class(TTestCase)
@@ -99,7 +98,7 @@ var
   LibSource, AppSource: string;
   Context: TCompilationContext;
   LibFacts, AppFacts: TFileSemanticFacts;
-  IdResolver: TFunc<string, TFileId>;
+  IdResolver: TFileIdResolver;
 begin
   LibSource := 'unit LibA;' + #10 +
                'interface' + #10 +
@@ -131,7 +130,7 @@ begin
     Context.UnitPaths.Add('.');
     Context.SourceDir := '.';
 
-    IdResolver := function(AName: string): TFileId
+    IdResolver := function(const AName: string): TFileId
     begin
       if AName = 'LibA' then
         Result := 10
@@ -149,7 +148,7 @@ begin
     AppFacts := TLspFrontend.AnalyseFileSemantics(20, 'AppB.pas', AppSource, Context, Provider, 1, IdResolver);
     try
       AssertTrue('AppB should have semantic facts', AppFacts <> nil);
-      AssertNonEmpty('AppB should have fingerprint', AppFacts.InterfaceFingerprint);
+      AssertTrue('AppB should have fingerprint', Length(AppFacts.InterfaceFingerprint) > 0);
     finally
       AppFacts.Free();
     end;
@@ -166,7 +165,7 @@ var
   Src1, Src2: string;
   Context: TCompilationContext;
   F1, F2: TFileSemanticFacts;
-  IdResolver: TFunc<string, TFileId>;
+  IdResolver: TFileIdResolver;
 begin
   Src1 := 'unit U1;' + #10 +
           'interface' + #10 +
@@ -191,7 +190,7 @@ begin
   Provider := TSnapshotSourceProvider.Create();
   Context := TCompilationContext.Create();
   try
-    IdResolver := function(AName: string): TFileId begin Result := 1; end;
+    IdResolver := function(const AName: string): TFileId begin Result := 1; end;
 
     F1 := TLspFrontend.AnalyseFileSemantics(1, 'U1.pas', Src1, Context, Provider, 1, IdResolver);
     try
@@ -216,7 +215,7 @@ var
   Src, MissingSrc: string;
   Context: TCompilationContext;
   Facts: TFileSemanticFacts;
-  IdResolver: TFunc<string, TFileId>;
+  IdResolver: TFileIdResolver;
 begin
   MissingSrc := 'unit MissingUses;' + #10 +
                 'interface' + #10 +
@@ -227,7 +226,7 @@ begin
   Provider := TSnapshotSourceProvider.Create();
   Context := TCompilationContext.Create();
   try
-    IdResolver := function(AName: string): TFileId begin Result := 1; end;
+    IdResolver := function(const AName: string): TFileId begin Result := 1; end;
     Facts := TLspFrontend.AnalyseFileSemantics(1, 'MissingUses.pas', MissingSrc, Context, Provider, 1, IdResolver);
     try
       AssertTrue('Should capture missing unit diagnostics', Facts.Diagnostics.Count > 0);

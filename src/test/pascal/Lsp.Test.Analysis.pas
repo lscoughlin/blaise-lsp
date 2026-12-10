@@ -43,6 +43,48 @@ begin
   FNextFingerprint := AInitialFingerprint;
 end;
 
+{ Derive the unit name from the source's unit heading so declaration keys
+  use authored spelling; fall back to the file name for non-unit sources. }
+function MockUnitNameFromSource(const ASource, AFallback: string): string;
+var
+  I, Start: Int;
+  C: string;
+begin
+  Result := AFallback;
+  I := 0;
+  while I < Length(ASource) do
+  begin
+    C := Copy(ASource, I, 1);
+    if (C = ' ') or (C = #9) or (C = #10) or (C = #13) then
+    begin
+      I := I + 1;
+      Continue;
+    end;
+    if UpperCase(Copy(ASource, I, 4)) <> 'UNIT' then
+      Exit;
+    I := I + 4;
+    while I < Length(ASource) do
+    begin
+      C := Copy(ASource, I, 1);
+      if (C <> ' ') and (C <> #9) and (C <> #10) and (C <> #13) then
+        Break;
+      I := I + 1;
+    end;
+    Start := I;
+    while I < Length(ASource) do
+    begin
+      C := Copy(ASource, I, 1);
+      if not (((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z')) or
+        ((C >= '0') and (C <= '9')) or (C = '_') or (C = '.')) then
+        Break;
+      I := I + 1;
+    end;
+    if I > Start then
+      Result := Copy(ASource, Start, I - Start);
+    Exit;
+  end;
+end;
+
 function TMockAnalysisFrontend.ParseFileSyntax(AFileId: TFileId; const AFilePath, ASource: string;
   ATextRev: Int64; ADefines: TStringList;
   const AOverlays: TDictionary<string, string>): TFileSyntaxFacts;
@@ -51,7 +93,7 @@ var
   Edge: TUsesEdge;
   UName: string;
 begin
-  UName := ChangeFileExt(ExtractFileName(AFilePath), '');
+  UName := MockUnitNameFromSource(ASource, ChangeFileExt(ExtractFileName(AFilePath), ''));
   Syn := TFileSyntaxFacts.Create(AFileId, AFilePath, ATextRev);
   Syn.IsUnit := True;
   Syn.ModuleName := UName;
@@ -94,8 +136,11 @@ var
   Rel: TSemanticTypeRel;
   Edge: TSemanticCallEdge;
 begin
-  UName := ChangeFileExt(ExtractFileName(AFilePath), '');
-  Sem := TFileSemanticFacts.Create(AFileId, UName, IfThen(AContext <> nil, AContext.ContextId, 'default'), ARev);
+  UName := MockUnitNameFromSource(ASource, ChangeFileExt(ExtractFileName(AFilePath), ''));
+  if AContext <> nil then
+    Sem := TFileSemanticFacts.Create(AFileId, UName, AContext.ContextId, ARev)
+  else
+    Sem := TFileSemanticFacts.Create(AFileId, UName, 'default', ARev);
   Sem.InterfaceFingerprint := FNextFingerprint;
 
   { Add sample decl, ref, call edge, type rel }
