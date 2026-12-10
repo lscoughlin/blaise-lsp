@@ -8,7 +8,8 @@ uses
   Lsp.Test.Format,
   Lsp.Test.Project,
   Lsp.Test.Server,
-  Lsp.Test.TestClient;
+  Lsp.Test.TestClient,
+  Lsp.Test.Outline;
 
 implementation
 
