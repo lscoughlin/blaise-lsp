@@ -464,15 +464,11 @@ var
   Doc: TDocumentRecord;
   NewId: TFileId;
 begin
-  WriteLn(StdErr, '[renameFiles] hook ' + AOldUri + ' -> ' + ANewUri);
   if FServer = nil then
     Exit;
   Doc := FServer.Documents.GetDocument(FServer.Documents.FindByUri(ANewUri));
   if Doc = nil then
-  begin
-    WriteLn(StdErr, '[renameFiles] new uri not in server store');
     Exit;
-  end;
   if ApplyDidRenameFiles(FHost, AOldUri, ANewUri, Doc.LanguageId,
     Doc.Version, NewId) then
     RefreshSnapshots();

@@ -854,6 +854,8 @@ var
   OldUri, NewUri: string;
   OldId: TFileId;
   OldDoc: TDocumentRecord;
+  OldText, OldLang: string;
+  OldVersion: Int64;
 begin
   if (AParams = nil) or (AParams.JSONType <> jtObject) then
     Exit;
@@ -872,29 +874,26 @@ begin
       Continue;
     OldUri := OldNode.AsString;
     NewUri := NewNode.AsString;
-    WriteLn(StdErr, '[didRename] pair ' + OldUri + ' -> ' + NewUri);
     if (OldUri = '') or (NewUri = '') or (OldUri = NewUri) then
       Continue;
-    { Mirror in the server store: carry the buffer onto the new URI. }
+    { Mirror in the server store: carry the buffer onto the new URI.
+      Snapshot the buffer first: DidClose may clear or reload the old
+      record (renamed-away files are not on disk). }
     OldId := FDocuments.FindByUri(OldUri);
-    if Assigned(FOnRenameFiles) then
-      WriteLn(StdErr, '[didRename] server old id = ' + IntToStr(OldId) + ', hook assigned')
-    else
-      WriteLn(StdErr, '[didRename] server old id = ' + IntToStr(OldId) + ', hook MISSING');
     if OldId > 0 then
     begin
       OldDoc := FDocuments.GetDocument(OldId);
       if OldDoc <> nil then
       begin
+        OldText := OldDoc.Text;
+        OldLang := OldDoc.LanguageId;
+        OldVersion := OldDoc.Version;
         FDocuments.DidClose(OldUri);
-        FDocuments.DidOpen(NewUri, OldDoc.LanguageId, OldDoc.Version, OldDoc.Text);
+        FDocuments.DidOpen(NewUri, OldLang, OldVersion, OldText);
       end;
     end;
     if Assigned(FOnRenameFiles) then
-    begin
-      WriteLn(StdErr, '[didRename] firing hook');
       FOnRenameFiles(OldUri, NewUri);
-    end;
   end;
 end;
 
