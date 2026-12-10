@@ -156,14 +156,14 @@ begin
   if AParams = nil then
     Exit;
     
-  CapsObj := AParams.GetPath('capabilities');
+  CapsObj := AParams.FindPath('capabilities');
   if (CapsObj <> nil) and (CapsObj is TJSONObject) then
   begin
     { positionEncodings in general }
-    GeneralObj := CapsObj.GetPath('general');
+    GeneralObj := CapsObj.FindPath('general');
     if (GeneralObj <> nil) and (GeneralObj is TJSONObject) then
     begin
-      GenEncArr := GeneralObj.GetPath('positionEncodings');
+      GenEncArr := GeneralObj.FindPath('positionEncodings');
       if (GenEncArr <> nil) and (GenEncArr is TJSONArray) then
       begin
         for I := 0 to TJSONArray(GenEncArr).Count - 1 do
@@ -182,12 +182,12 @@ begin
       end;
     end;
 
-    TextDocObj := CapsObj.GetPath('textDocument');
+    TextDocObj := CapsObj.FindPath('textDocument');
     if (TextDocObj <> nil) and (TextDocObj is TJSONObject) then
     begin
-      if TextDocObj.GetPath('diagnostic') <> nil then
+      if TextDocObj.FindPath('diagnostic') <> nil then
         FSupportsPullDiagnostics := True;
-      if TextDocObj.GetPath('synchronization.didSave') <> nil then
+      if TextDocObj.FindPath('synchronization.didSave') <> nil then
         { sync save };
     end;
   end;
@@ -260,25 +260,25 @@ begin
   begin
     FClientCaps.ParseFromInitialize(TJSONObject(AParams));
     
-    RootUriNode := TJSONObject(AParams).GetPath('rootUri');
+    RootUriNode := TJSONObject(AParams).FindPath('rootUri');
     if RootUriNode is TJSONString then
       FRootUri := TJSONString(RootUriNode).Value;
       
     if FRootUri = '' then
     begin
-      RootPathNode := TJSONObject(AParams).GetPath('rootPath');
+      RootPathNode := TJSONObject(AParams).FindPath('rootPath');
       if RootPathNode is TJSONString then
         FRootUri := FilePathToUri(TJSONString(RootPathNode).Value);
     end;
 
-    FoldersNode := TJSONObject(AParams).GetPath('workspaceFolders');
+    FoldersNode := TJSONObject(AParams).FindPath('workspaceFolders');
     if FoldersNode is TJSONArray then
     begin
       for I := 0 to TJSONArray(FoldersNode).Count - 1 do
       begin
         Item := TJSONArray(FoldersNode).Items[I];
-        if (Item is TJSONObject) and (TJSONObject(Item).GetPath('uri') is TJSONString) then
-          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).GetPath('uri')).Value);
+        if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
+          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
       end;
     end;
   end;
@@ -296,7 +296,7 @@ begin
     { textDocumentSync: incremental (2) + openClose + save }
     TextDocSyncObj := TJSONObject.Create();
     TextDocSyncObj.Add('openClose', TJSONBool.Create(True));
-    TextDocSyncObj.Add('change', TJSONInt.Create(2)); { 2 = Incremental }
+    TextDocSyncObj.Add('change', TJSONNumber.Create(2)); { 2 = Incremental }
     TextDocSyncObj.Add('save', TJSONBool.Create(True));
     CapsObj.Add('textDocumentSync', TextDocSyncObj);
 
@@ -352,9 +352,9 @@ var
 begin
   if (AParams is TJSONObject) then
   begin
-    IdNode := TJSONObject(AParams).GetPath('id');
-    if IdNode is TJSONInt then
-      IdKey := IntToStr(TJSONInt(IdNode).Value)
+    IdNode := TJSONObject(AParams).FindPath('id');
+    if IdNode is TJSONNumber then
+      IdKey := IntToStr(TJSONNumber(IdNode).Value)
     else if IdNode is TJSONString then
       IdKey := TJSONString(IdNode).Value;
 
@@ -384,21 +384,21 @@ begin
   if not (AParams is TJSONObject) then
     Exit;
     
-  TextDoc := TJSONObject(AParams).GetPath('textDocument');
+  TextDoc := TJSONObject(AParams).FindPath('textDocument');
   if not (TextDoc is TJSONObject) then
     Exit;
 
-  UriNode := TJSONObject(TextDoc).GetPath('uri');
-  LangNode := TJSONObject(TextDoc).GetPath('languageId');
-  VersionNode := TJSONObject(TextDoc).GetPath('version');
-  TextNode := TJSONObject(TextDoc).GetPath('text');
+  UriNode := TJSONObject(TextDoc).FindPath('uri');
+  LangNode := TJSONObject(TextDoc).FindPath('languageId');
+  VersionNode := TJSONObject(TextDoc).FindPath('version');
+  TextNode := TJSONObject(TextDoc).FindPath('text');
 
   if UriNode is TJSONString then
     Uri := TJSONString(UriNode).Value;
   if LangNode is TJSONString then
     LangId := TJSONString(LangNode).Value;
-  if VersionNode is TJSONInt then
-    Version := TJSONInt(VersionNode).Value
+  if VersionNode is TJSONNumber then
+    Version := TJSONNumber(VersionNode).Value
   else
     Version := 0;
   if TextNode is TJSONString then
@@ -426,19 +426,19 @@ begin
   if not (AParams is TJSONObject) then
     Exit;
 
-  TextDoc := TJSONObject(AParams).GetPath('textDocument');
-  ContentChanges := TJSONObject(AParams).GetPath('contentChanges');
+  TextDoc := TJSONObject(AParams).FindPath('textDocument');
+  ContentChanges := TJSONObject(AParams).FindPath('contentChanges');
 
   if not (TextDoc is TJSONObject) then
     Exit;
 
-  UriNode := TJSONObject(TextDoc).GetPath('uri');
-  VersionNode := TJSONObject(TextDoc).GetPath('version');
+  UriNode := TJSONObject(TextDoc).FindPath('uri');
+  VersionNode := TJSONObject(TextDoc).FindPath('version');
 
   if UriNode is TJSONString then
     Uri := TJSONString(UriNode).Value;
-  if VersionNode is TJSONInt then
-    Version := TJSONInt(VersionNode).Value
+  if VersionNode is TJSONNumber then
+    Version := TJSONNumber(VersionNode).Value
   else
     Version := 0;
 
@@ -451,8 +451,8 @@ begin
       Item := TJSONArray(ContentChanges).Items[I];
       if Item is TJSONObject then
       begin
-        RangeNode := TJSONObject(Item).GetPath('range');
-        NewTextNode := TJSONObject(Item).GetPath('text');
+        RangeNode := TJSONObject(Item).FindPath('range');
+        NewTextNode := TJSONObject(Item).FindPath('text');
         
         if NewTextNode is TJSONString then
           Edits[I].NewText := TJSONString(NewTextNode).Value
@@ -463,23 +463,23 @@ begin
         begin
           Edits[I].HasRange := True;
           { Parse range }
-          StartNode := TJSONObject(RangeNode).GetPath('start');
-          EndNode := TJSONObject(RangeNode).GetPath('end');
+          StartNode := TJSONObject(RangeNode).FindPath('start');
+          EndNode := TJSONObject(RangeNode).FindPath('end');
           
           if StartNode is TJSONObject then
           begin
-            if TJSONObject(StartNode).GetPath('line') is TJSONInt then
-              Edits[I].Range.StartPos.Line := TJSONInt(TJSONObject(StartNode).GetPath('line')).Value;
-            if TJSONObject(StartNode).GetPath('character') is TJSONInt then
-              Edits[I].Range.StartPos.Character := TJSONInt(TJSONObject(StartNode).GetPath('character')).Value;
+            if TJSONObject(StartNode).FindPath('line') is TJSONNumber then
+              Edits[I].Range.StartPos.Line := TJSONNumber(TJSONObject(StartNode).FindPath('line')).Value;
+            if TJSONObject(StartNode).FindPath('character') is TJSONNumber then
+              Edits[I].Range.StartPos.Character := TJSONNumber(TJSONObject(StartNode).FindPath('character')).Value;
           end;
 
           if EndNode is TJSONObject then
           begin
-            if TJSONObject(EndNode).GetPath('line') is TJSONInt then
-              Edits[I].Range.EndPos.Line := TJSONInt(TJSONObject(EndNode).GetPath('line')).Value;
-            if TJSONObject(EndNode).GetPath('character') is TJSONInt then
-              Edits[I].Range.EndPos.Character := TJSONInt(TJSONObject(EndNode).GetPath('character')).Value;
+            if TJSONObject(EndNode).FindPath('line') is TJSONNumber then
+              Edits[I].Range.EndPos.Line := TJSONNumber(TJSONObject(EndNode).FindPath('line')).Value;
+            if TJSONObject(EndNode).FindPath('character') is TJSONNumber then
+              Edits[I].Range.EndPos.Character := TJSONNumber(TJSONObject(EndNode).FindPath('character')).Value;
           end;
         end
         else
@@ -509,11 +509,11 @@ begin
   Result := '';
   if not (AParams is TJSONObject) then
     Exit;
-  TextDoc := TJSONObject(AParams).GetPath('textDocument');
+  TextDoc := TJSONObject(AParams).FindPath('textDocument');
   if not (TextDoc is TJSONObject) then
     Exit;
-  UriNode := TJSONObject(TextDoc).GetPath('uri');
-  TextNode := TJSONObject(TextDoc).GetPath('text');
+  UriNode := TJSONObject(TextDoc).FindPath('uri');
+  TextNode := TJSONObject(TextDoc).FindPath('text');
   if UriNode is TJSONString then
     Uri := TJSONString(UriNode).Value;
   HasText := (TextNode is TJSONString);
@@ -535,10 +535,10 @@ begin
   Result := '';
   if not (AParams is TJSONObject) then
     Exit;
-  TextDoc := TJSONObject(AParams).GetPath('textDocument');
+  TextDoc := TJSONObject(AParams).FindPath('textDocument');
   if not (TextDoc is TJSONObject) then
     Exit;
-  UriNode := TJSONObject(TextDoc).GetPath('uri');
+  UriNode := TJSONObject(TextDoc).FindPath('uri');
   if UriNode is TJSONString then
     Uri := TJSONString(UriNode).Value;
 
@@ -559,37 +559,37 @@ begin
   Result := '';
   if not (AParams is TJSONObject) then
     Exit;
-  EventNode := TJSONObject(AParams).GetPath('event');
+  EventNode := TJSONObject(AParams).FindPath('event');
   if not (EventNode is TJSONObject) then
     Exit;
 
   AddedList := TStringList.Create();
   RemovedList := TStringList.Create();
   try
-    AddedNode := TJSONObject(EventNode).GetPath('added');
+    AddedNode := TJSONObject(EventNode).FindPath('added');
     if AddedNode is TJSONArray then
     begin
       for I := 0 to TJSONArray(AddedNode).Count - 1 do
       begin
         Item := TJSONArray(AddedNode).Items[I];
-        if (Item is TJSONObject) and (TJSONObject(Item).GetPath('uri') is TJSONString) then
+        if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
         begin
-          AddedList.Add(TJSONString(TJSONObject(Item).GetPath('uri')).Value);
-          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).GetPath('uri')).Value);
+          AddedList.Add(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
+          FWorkspaceFolders.Add(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
         end;
       end;
     end;
 
-    RemovedNode := TJSONObject(EventNode).GetPath('removed');
+    RemovedNode := TJSONObject(EventNode).FindPath('removed');
     if RemovedNode is TJSONArray then
     begin
       for I := 0 to TJSONArray(RemovedNode).Count - 1 do
       begin
         Item := TJSONArray(RemovedNode).Items[I];
-        if (Item is TJSONObject) and (TJSONObject(Item).GetPath('uri') is TJSONString) then
+        if (Item is TJSONObject) and (TJSONObject(Item).FindPath('uri') is TJSONString) then
         begin
-          RemovedList.Add(TJSONString(TJSONObject(Item).GetPath('uri')).Value);
-          FWorkspaceFolders.Remove(TJSONString(TJSONObject(Item).GetPath('uri')).Value);
+          RemovedList.Add(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
+          FWorkspaceFolders.Remove(TJSONString(TJSONObject(Item).FindPath('uri')).Value);
         end;
       end;
     end;
@@ -819,14 +819,14 @@ begin
     end;
 
     RangeObj := TJSONObject.Create();
-    RangeObj.Add('line', TJSONInt.Create(Range.StartPos.Line));
-    RangeObj.Add('character', TJSONInt.Create(Range.StartPos.Character));
+    RangeObj.Add('line', TJSONNumber.Create(Range.StartPos.Line));
+    RangeObj.Add('character', TJSONNumber.Create(Range.StartPos.Character));
     DiagObj.Add('range', RangeObj);
 
     { End range }
     RangeObj := TJSONObject.Create();
-    RangeObj.Add('line', TJSONInt.Create(Range.EndPos.Line));
-    RangeObj.Add('character', TJSONInt.Create(Range.EndPos.Character));
+    RangeObj.Add('line', TJSONNumber.Create(Range.EndPos.Line));
+    RangeObj.Add('character', TJSONNumber.Create(Range.EndPos.Character));
     DiagObj.Add('end', RangeObj); { Wait, LSP uses range object with start and end }
     DiagObj.Free(); { Let's do proper diagnostic object }
   end;
