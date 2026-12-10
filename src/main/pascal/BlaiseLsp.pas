@@ -2,8 +2,7 @@ program BlaiseLsp;
 
 uses
   SysUtils, Classes, Streams,
-  Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server, Lsp.Ide.Outline,
-  Lsp.Analysis, Lsp.Frontend;
+  Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Server, Lsp.Ide;
 
 procedure PrintUsage;
 begin
@@ -17,6 +16,7 @@ var
   InStream: TFileInputStream;
   OutStream: TFileOutputStream;
   Server: TLspServer;
+  Assembly: TServerAssembly;
   ExitCode: Int32;
 begin
   for I := 1 to ParamCount() do
@@ -47,10 +47,26 @@ begin
     try
       Server := TLspServer.Create(InStream, OutStream, nil);
       try
-        Server.Handler := TOutlineHandler.Create(Server);
-        WriteLn(StdErr, 'blaise-lsp server starting on stdio...');
-        ExitCode := Server.Run();
-        WriteLn(StdErr, 'blaise-lsp server exited with code ' + IntToStr(ExitCode));
+        { The assembly owns the analysis host, the frontend adapter, every
+          leaf handler and the multiplexing composite. Provider wiring
+          follows card merges; project-graph loading is standalone until
+          the G1 workspace pass lands. }
+        Assembly := TServerAssembly.Create();
+        try
+          { Attach first: leaves bind the live server for open-buffer
+            text and client capabilities. Wire* calls follow as their
+            cards merge. }
+          Assembly.AttachToServer(Server);
+          Assembly.WireCompletion();
+          Assembly.WireNavigate();
+          Assembly.WireOccurrences();
+          Assembly.WireDiagnostics();
+          WriteLn(StdErr, 'blaise-lsp server starting on stdio...');
+          ExitCode := Server.Run();
+          WriteLn(StdErr, 'blaise-lsp server exited with code ' + IntToStr(ExitCode));
+        finally
+          Assembly.Free();
+        end;
       finally
         Server.Free();
       end;

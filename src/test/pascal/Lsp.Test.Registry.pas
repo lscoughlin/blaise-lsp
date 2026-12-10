@@ -11,7 +11,13 @@ uses
   Lsp.Test.TestClient,
   Lsp.Test.Outline,
   Lsp.Test.Analysis,
-  Lsp.Test.Frontend;
+  Lsp.Test.Frontend,
+  Lsp.Test.Jobs,
+  Lsp.Test.Inspect,
+  Lsp.Test.Complete,
+  Lsp.Test.Navigate,
+  Lsp.Test.Occurrences,
+  Lsp.Test.Diagnostics;
 
 implementation
 

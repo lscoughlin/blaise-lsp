@@ -129,6 +129,10 @@ type
     function ApplyDocumentOpen(const AUri, ALanguageId: string; AVersion: Int64; const AText: string): TFileId;
     function ApplyDocumentClose(const AUri: string): Boolean;
     function ApplyDocumentSave(const AUri: string; AHasText: Boolean; const AText: string): Boolean;
+    { Mirror a server-side open/change notification: unknown URIs go
+      through open (which analyses), known URIs save the current text and
+      re-analyse. Safe to call without holding FLock. }
+    procedure SyncServerDocument(const AUri, ALanguageId: string; AVersion: Int64; const AText: string);
     function ApplyProjectGraph(AGraph: TProjectGraph): Boolean;
     function ApplyDiskChange(const APath: string): Boolean;
     function ApplyDiskDeleted(const APath: string): Boolean;
@@ -1155,6 +1159,33 @@ begin
     Result := FStore.DidSave(AUri, AHasText, AText);
   finally
     FLock.Leave();
+  end;
+end;
+
+procedure TAnalysisHost.SyncServerDocument(const AUri, ALanguageId: string; AVersion: Int64; const AText: string);
+var
+  Id: TFileId;
+begin
+  FLock.Enter();
+  try
+    Id := FStore.FindByUri(AUri);
+  finally
+    FLock.Leave();
+  end;
+  if Id <= 0 then
+    ApplyDocumentOpen(AUri, ALanguageId, AVersion, AText)
+  else
+  begin
+    ApplyDocumentSave(AUri, True, AText);
+    FLock.Enter();
+    try
+      { Re-resolve the id: save and open share the id for a known URI. }
+      Id := FStore.FindByUri(AUri);
+      if Id > 0 then
+        AnalyseDocumentLocked(Id);
+    finally
+      FLock.Leave();
+    end;
   end;
 end;
 

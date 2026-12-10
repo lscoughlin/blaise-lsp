@@ -17,9 +17,15 @@ interface
 
 uses
   SysUtils, Classes, Generics.Collections,
-  Lsp.Types, Lsp.Server, Lsp.Analysis, Lsp.Frontend, Lsp.Facts, Lsp.Project;
+  Lsp.Types, Lsp.Server, Lsp.Analysis, Lsp.Frontend, Lsp.Facts, Lsp.Project,
+  Lsp.Ide.Outline, Lsp.Ide.Inspect, Lsp.Ide.Complete, Lsp.Ide.Navigate,
+  Lsp.Ide.Occurrences, Lsp.Protocol.Diagnostics;
 
 type
+  { Notification hook for coordinator-owned server wiring (host sync,
+    snapshot refresh). Invoked after fan-out. }
+  TServerNotification = reference to procedure(AFileId: TFileId; AServer: TObject);
+
   TIdeCompositeHandler = class(TObject, ILspRequestHandler)
   private
     FHandlers: TList<ILspRequestHandler>;
@@ -27,6 +33,9 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure Add(const AHandler: ILspRequestHandler);
+    { Coordinator hooks, assigned by TServerAssembly. }
+    OnNotified: TServerNotification;
+    OnClosed: TServerNotification;
     procedure PopulateServerCapabilities(const AClientCaps: TClientCapabilities;
       ACapsObj: TJSONObject);
     function HandleRequest(const AMethod: string; AParams: TJSONData;
@@ -51,6 +60,53 @@ type
       AContext: TCompilationContext;
       const AOverlays: TDictionary<string, string>;
       ARev: Int64): TFileSemanticFacts;
+  end;
+
+  { Revision-cached snapshot source for query handlers. Implements the
+    completion fact source and the diagnostics snapshot provider. }
+  THostLensProvider = class(TObject, ICompletionFacts, ISnapshotProvider)
+  private
+    FHost: TAnalysisHost;
+    FSnap: TAnalysisSnapshot;
+    FSnapRev: Int64;
+  public
+    constructor Create(AHost: TAnalysisHost);
+    destructor Destroy; override;
+    function CurrentSnapshot: TAnalysisSnapshot;
+    procedure Invalidate;
+    function GetSyntax(AFileId: TFileId): TFileSyntaxFacts;
+    function GetOwnSemantics(AFileId: TFileId): TFileSemanticFacts;
+    function GetAllSemantics: TList<TFileSemanticFacts>;
+  end;
+
+  { Owns the host, the frontend adapter, every leaf handler and the
+    composite. AttachToServer hands the server one multiplexed handler;
+    Wire* methods add providers as their cards merge. }
+  TServerAssembly = class(TObject)
+  private
+    FAdapter: TFrontendAdapter;
+    FHost: TAnalysisHost;
+    FComposite: TIdeCompositeHandler;
+    FProvider: THostLensProvider;
+    FServer: TLspServer;
+    FOutline: TOutlineHandler;
+    FInspect: TInspectHandler;
+    FComplete: TCompleteHandler;
+    FNavigate: TNavigateHandler;
+    FOccurrences: TOccurrencesHandler;
+    FDiagnostics: TDiagnosticsHandler;
+    procedure SyncDocument(AFileId: TFileId; AServer: TObject);
+    procedure CloseDocument(AFileId: TFileId; AServer: TObject);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure AttachToServer(AServer: TLspServer);
+    procedure WireCompletion;
+    procedure WireNavigate;
+    procedure WireOccurrences;
+    procedure WireDiagnostics;
+    property Host: TAnalysisHost read FHost;
+    property Composite: TIdeCompositeHandler read FComposite;
   end;
 
 implementation
@@ -107,6 +163,8 @@ var
 begin
   for I := 0 to FHandlers.Count - 1 do
     FHandlers[I].OnDocumentChanged(AFileId, AServer);
+  if Assigned(OnNotified) then
+    OnNotified(AFileId, AServer);
 end;
 
 procedure TIdeCompositeHandler.OnDocumentClosed(AFileId: TFileId;
@@ -116,6 +174,8 @@ var
 begin
   for I := 0 to FHandlers.Count - 1 do
     FHandlers[I].OnDocumentClosed(AFileId, AServer);
+  if Assigned(OnClosed) then
+    OnClosed(AFileId, AServer);
 end;
 
 procedure TIdeCompositeHandler.OnWorkspaceChanged(const AAdded,
@@ -189,6 +249,222 @@ begin
       AContext, Provider, ARev, Resolver);
   finally
     Provider.Free();
+  end;
+end;
+
+{ Revision-cached snapshot source for query handlers. The cached snapshot
+  is refreshed when the host revision moves; handlers borrowing facts must
+  not free them. }
+constructor THostLensProvider.Create(AHost: TAnalysisHost);
+begin
+  inherited Create();
+  FHost := AHost;
+  FSnap := nil;
+  FSnapRev := 0;
+end;
+
+destructor THostLensProvider.Destroy;
+begin
+  if FSnap <> nil then
+    FSnap.Free();
+  inherited Destroy();
+end;
+
+function THostLensProvider.CurrentSnapshot: TAnalysisSnapshot;
+begin
+  if FHost = nil then
+    Exit(nil);
+  if (FSnap = nil) or (FSnapRev <> FHost.Revision) then
+  begin
+    if FSnap <> nil then
+      FSnap.Free();
+    FSnap := FHost.CreateSnapshot();
+    if FSnap <> nil then
+      FSnapRev := FSnap.Revision
+    else
+      FSnapRev := FHost.Revision;
+  end;
+  Result := FSnap;
+end;
+
+procedure THostLensProvider.Invalidate;
+begin
+  if FSnap <> nil then
+  begin
+    FSnap.Free();
+    FSnap := nil;
+  end;
+end;
+
+function THostLensProvider.GetSyntax(AFileId: TFileId): TFileSyntaxFacts;
+var
+  Snap: TAnalysisSnapshot;
+begin
+  Snap := CurrentSnapshot();
+  if Snap <> nil then
+    Result := Snap.GetSyntax(AFileId, nil)
+  else
+    Result := nil;
+end;
+
+function THostLensProvider.GetOwnSemantics(AFileId: TFileId): TFileSemanticFacts;
+var
+  Snap: TAnalysisSnapshot;
+begin
+  Snap := CurrentSnapshot();
+  if Snap <> nil then
+    Result := Snap.GetSemantics(AFileId, nil)
+  else
+    Result := nil;
+end;
+
+function THostLensProvider.GetAllSemantics: TList<TFileSemanticFacts>;
+var
+  Snap: TAnalysisSnapshot;
+begin
+  Snap := CurrentSnapshot();
+  if Snap <> nil then
+    Result := Snap.GetAllSemantics()
+  else
+    Result := TList<TFileSemanticFacts>.Create();
+end;
+
+{ Owns the host, the frontend adapter, every leaf handler and the
+  composite. AttachToServer hands the server one multiplexed handler and
+  keeps host documents and occurrence snapshots in step with server
+  notifications. Project-graph loading stays a follow-up: without a graph
+  the host analyses in standalone (default-context) mode. }
+constructor TServerAssembly.Create;
+begin
+  inherited Create();
+  FAdapter := TFrontendAdapter.Create();
+  FHost := TAnalysisHost.Create(FAdapter);
+  FComposite := TIdeCompositeHandler.Create();
+  FProvider := THostLensProvider.Create(FHost);
+  FServer := nil;
+  FOutline := nil;
+  FInspect := nil;
+  FComplete := nil;
+  FNavigate := nil;
+  FOccurrences := nil;
+  FDiagnostics := nil;
+end;
+
+destructor TServerAssembly.Destroy;
+begin
+  FNavigate.Free();
+  FComplete.Free();
+  FOccurrences.Free();
+  FInspect.Free();
+  FOutline.Free();
+  FDiagnostics.Free();
+  FComposite.Free();
+  FProvider.Free();
+  FHost.Free();
+  FAdapter.Free();
+  inherited Destroy();
+end;
+
+procedure TServerAssembly.SyncDocument(AFileId: TFileId; AServer: TObject);
+var
+  Srv: TLspServer;
+  Doc: TDocumentRecord;
+begin
+  if not (AServer is TLspServer) then
+    Exit;
+  Srv := TLspServer(AServer);
+  Doc := Srv.Documents.GetDocument(AFileId);
+  if Doc = nil then
+    Exit;
+  FHost.SyncServerDocument(Doc.Uri, Doc.LanguageId, Doc.Version, Doc.Text);
+  FProvider.Invalidate();
+  if FOccurrences <> nil then
+    FOccurrences.Snapshot := FProvider.CurrentSnapshot();
+end;
+
+procedure TServerAssembly.CloseDocument(AFileId: TFileId; AServer: TObject);
+var
+  Srv: TLspServer;
+  Doc: TDocumentRecord;
+begin
+  if not (AServer is TLspServer) then
+    Exit;
+  Srv := TLspServer(AServer);
+  Doc := Srv.Documents.GetDocument(AFileId);
+  if (Doc <> nil) and (Doc.Uri <> '') then
+    FHost.ApplyDocumentClose(Doc.Uri);
+  FProvider.Invalidate();
+end;
+
+procedure TServerAssembly.AttachToServer(AServer: TLspServer);
+begin
+  { Leaves hold a weak server reference for open-buffer text and client
+    capabilities, so they are bound here where the server exists. Wire*
+    methods run after attach and reuse FServer. }
+  FServer := AServer;
+  if FOutline = nil then
+    FOutline := TOutlineHandler.Create(FServer);
+  if FInspect = nil then
+    FInspect := TInspectHandler.Create(FServer);
+  FComposite.Add(FOutline);
+  FComposite.Add(FInspect);
+  if FComplete <> nil then
+    FComposite.Add(FComplete);
+  if FNavigate <> nil then
+    FComposite.Add(FNavigate);
+  if FOccurrences <> nil then
+    FComposite.Add(FOccurrences);
+  if FDiagnostics <> nil then
+    FComposite.Add(FDiagnostics);
+  FInspect.SnapshotProvider := function: TAnalysisSnapshot
+  begin
+    Result := FProvider.CurrentSnapshot();
+  end;
+  FComposite.OnNotified := procedure(AFileId: TFileId; AServerObj: TObject)
+  begin
+    SyncDocument(AFileId, AServerObj);
+  end;
+  FComposite.OnClosed := procedure(AFileId: TFileId; AServerObj: TObject)
+  begin
+    CloseDocument(AFileId, AServerObj);
+  end;
+  AServer.Handler := FComposite;
+end;
+
+procedure TServerAssembly.WireCompletion;
+begin
+  if FComplete = nil then
+  begin
+    FComplete := TCompleteHandler.Create(FServer, FProvider);
+    FComposite.Add(FComplete);
+  end;
+end;
+
+procedure TServerAssembly.WireNavigate;
+begin
+  if FNavigate = nil then
+  begin
+    FNavigate := TNavigateHandler.Create(FServer, FHost);
+    FComposite.Add(FNavigate);
+  end;
+end;
+
+procedure TServerAssembly.WireOccurrences;
+begin
+  if FOccurrences = nil then
+  begin
+    FOccurrences := TOccurrencesHandler.Create(FServer);
+    FOccurrences.Snapshot := FProvider.CurrentSnapshot();
+    FComposite.Add(FOccurrences);
+  end;
+end;
+
+procedure TServerAssembly.WireDiagnostics;
+begin
+  if FDiagnostics = nil then
+  begin
+    FDiagnostics := TDiagnosticsHandler.Create(FServer, FProvider);
+    FComposite.Add(FDiagnostics);
   end;
 end;
 

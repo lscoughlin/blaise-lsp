@@ -614,8 +614,7 @@ begin
 end;
 
 { Host-backed snapshot through the mock frontend. Used only where the
-  host path itself is under test; the host does not publish syntax facts
-  on this base, so feature tests use OpenDirect. }
+  host path itself is under test; feature tests use OpenDirect. }
 function OpenHostLocal(const AUri, AText: string; out AHost: TAnalysisHost;
   out AFrontend: TMockInspectFrontend): TFileId;
 begin
@@ -1184,38 +1183,52 @@ procedure TTestLspInspect.TestHostSnapshotOmitsSyntax;
 var
   Host: TAnalysisHost;
   Frontend: TMockInspectFrontend;
+  D: TDirectSnap;
   FileId: TFileId;
   Snap: TAnalysisSnapshot;
   Hover: TInspectHover;
   Off: Int;
 begin
-  { Reproducer for the coordinator: TAnalysisHost.CreateSnapshot never
-    copies FSyntaxCache, so host snapshots carry no syntax facts. The
-    leaf must still answer from line/name matching until the host
-    publishes syntax. }
+  { Host snapshots publish syntax facts; a semantics-only snapshot (as
+    served while a file has no successful parse) still answers hover from
+    line/name matching. }
   FileId := OpenHostLocal('file:///over.pas', FIX_OVERLOAD, Host, Frontend);
   try
     Snap := Host.CreateSnapshot();
     try
       AssertTrue('Host snapshot exists', Snap <> nil);
-      AssertTrue('Host publishes no syntax facts on this base',
-        Snap.GetSyntax(FileId, nil) = nil);
+      AssertTrue('Host publishes syntax facts',
+        Snap.GetSyntax(FileId, nil) <> nil);
       AssertTrue('Host publishes semantics', Snap.GetSemantics(FileId, nil) <> nil);
-      Off := QueryOffset(FIX_OVERLOAD, 'function Add', 3, 10);
-      Hover := QueryInspectHover(Snap, FileId, Off, nil);
-      try
-        AssertTrue('Fallback hover answers without syntax', Hover.Found);
-        AssertEquals('Fallback signature',
-          'function Add(A: Int; B: Int): Int', Hover.Signature);
-      finally
-        Hover.Free();
-      end;
     finally
       Snap.Free();
     end;
   finally
     Host.Free();
     Frontend.Free();
+  end;
+
+  FileId := OpenDirect('file:///over.pas', FIX_OVERLOAD, D);
+  try
+    AssertTrue('Direct snapshot opened', FileId > 0);
+    if D.Syn <> nil then
+    begin
+      D.SynMap.Remove(FileId);
+      D.Syn.Free();
+    end;
+    AssertTrue('Semantics-only snapshot carries no syntax',
+      D.Snap.GetSyntax(FileId, nil) = nil);
+    Off := QueryOffset(FIX_OVERLOAD, 'function Add', 3, 10);
+    Hover := QueryInspectHover(D.Snap, FileId, Off, nil);
+    try
+      AssertTrue('Fallback hover answers without syntax', Hover.Found);
+      AssertEquals('Fallback signature',
+        'function Add(A: Int; B: Int): Int', Hover.Signature);
+    finally
+      Hover.Free();
+    end;
+  finally
+    CloseDirect(D);
   end;
 end;
 
