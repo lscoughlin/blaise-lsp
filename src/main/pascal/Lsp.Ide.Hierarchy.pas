@@ -221,14 +221,25 @@ begin
   else
     Result.Detail := HierKindLabel(ADecl.Kind);
   Result.Kind := ADecl.Kind;
-  Result.Span := ADecl.Span;
   Result.NameSpan := ADecl.NameSpan;
+  { Routine extents need compiler tooling spans; until they land, the
+    authored name span stands in for the range so hierarchy items stay
+    locatable. Same fallback as cross-file definition. }
+  if ByteSpanValid(ADecl.Span) and (ADecl.Span.EndOffset > ADecl.Span.StartOffset) then
+    Result.Span := ADecl.Span
+  else
+    Result.Span := ADecl.NameSpan;
+end;
+
+function SpanUsable(const ASpan: TByteSpan): Boolean;
+begin
+  Result := ByteSpanValid(ASpan) and (ASpan.EndOffset > ASpan.StartOffset);
 end;
 
 function IsAuthoredHierDecl(const ADecl: TSemanticDecl): Boolean;
 begin
   Result := (ADecl.FileId > 0) and
-    ByteSpanValid(ADecl.Span) and (ADecl.Span.EndOffset > ADecl.Span.StartOffset);
+    (SpanUsable(ADecl.Span) or SpanUsable(ADecl.NameSpan));
 end;
 
 function IsTypeHierKind(AKind: TSemanticDeclKind): Boolean;
