@@ -18,7 +18,7 @@ interface
 uses
   SysUtils, Classes, Generics.Collections, Json.Types,
   Lsp.Types, Lsp.Server, Lsp.Analysis, Lsp.Frontend, Lsp.Facts, Lsp.Project,
-  Lsp.Text,
+  Lsp.Text, Lsp.Config, Lsp.Workspace,
   Lsp.Ide.Outline, Lsp.Ide.Inspect, Lsp.Ide.Complete, Lsp.Ide.Navigate,
   Lsp.Ide.Occurrences, Lsp.Protocol.Diagnostics,
   Lsp.Ide.Symbols, Lsp.Ide.Hierarchy, Lsp.Ide.Regions, Lsp.Ide.Tokens,
@@ -41,6 +41,9 @@ type
     { Coordinator hooks, assigned by TServerAssembly. }
     OnNotified: TServerNotification;
     OnClosed: TServerNotification;
+    { Called after a workspace folder add/remove, once the server's folder
+      list is updated. }
+    OnFoldersChanged: TServerEvent;
     procedure PopulateServerCapabilities(const AClientCaps: TClientCapabilities;
       ACapsObj: TJSONObject);
     function HandleRequest(const AMethod: string; AParams: TJSONData;
@@ -110,10 +113,14 @@ type
     FFormat: TFormatHandler;
     FLinks: TLinksHandler;
     FMoves: TMovesHandler;
+    FLoader: TWorkspaceLoader;
     procedure SyncDocument(AFileId: TFileId; AServer: TObject);
     procedure CloseDocument(AFileId: TFileId; AServer: TObject);
     procedure RefreshSnapshots;
     procedure RenameFiles(const AOldUri, ANewUri: string);
+    procedure LoaderFolders;
+    procedure LoaderApplied;
+    procedure RepublishDiagnostics;
   public
     constructor Create;
     destructor Destroy; override;
@@ -132,8 +139,15 @@ type
     procedure WireFormat;
     procedure WireLinks;
     procedure WireMoves;
+    { Starts project-graph loading: wires the loader to the server's
+      initialized, configuration, workspace-folder and project.xml events.
+      Call after AttachToServer. }
+    procedure WireWorkspace;
+    { Stops the load worker (bounded wait). Call once Server.Run returned. }
+    procedure Shutdown;
     property Host: TAnalysisHost read FHost;
     property Composite: TIdeCompositeHandler read FComposite;
+    property Loader: TWorkspaceLoader read FLoader;
   end;
 
 implementation
@@ -239,6 +253,8 @@ var
 begin
   for I := 0 to FHandlers.Count - 1 do
     FHandlers[I].OnWorkspaceChanged(AAdded, ARemoved, AServer);
+  if Assigned(OnFoldersChanged) then
+    OnFoldersChanged();
 end;
 
 constructor TFrontendAdapter.Create;
@@ -412,10 +428,14 @@ begin
   FFormat := nil;
   FLinks := nil;
   FMoves := nil;
+  FLoader := nil;
 end;
 
 destructor TServerAssembly.Destroy;
 begin
+  Shutdown();
+  if FLoader <> nil then
+    FLoader.Free();
   FNavigate.Free();
   FComplete.Free();
   FOccurrences.Free();
@@ -712,6 +732,124 @@ begin
     FMoves.Host := FHost;
     FMoves.Snapshot := FProvider.CurrentSnapshot();
     FComposite.Add(FMoves);
+  end;
+end;
+
+{ The folders the loader resolves: the client's workspace folders, or its
+  root when it sent none. }
+procedure TServerAssembly.LoaderFolders;
+var
+  Uris: TStringList;
+begin
+  Uris := TStringList.Create();
+  try
+    Uris.AddStrings(FServer.WorkspaceFolders);
+    if (Uris.Count = 0) and (FServer.RootUri <> '') then
+      Uris.Add(FServer.RootUri);
+    FLoader.SetFolderUris(Uris);
+  finally
+    Uris.Free();
+  end;
+end;
+
+{ A push client never pulls: after the graph changed, publish the reports that
+  moved. Any open file id serves, the handler compares every open file. }
+procedure TServerAssembly.RepublishDiagnostics;
+var
+  Snap: TAnalysisSnapshot;
+  Ids: TList<TFileId>;
+  Id: TFileId;
+  Doc: TDocumentRecord;
+begin
+  if (FDiagnostics = nil) or FServer.ClientCaps.SupportsPullDiagnostics then
+    Exit;
+  Snap := FProvider.CurrentSnapshot();
+  if Snap = nil then
+    Exit;
+  Ids := Snap.GetAllFileIds();
+  try
+    for Id in Ids do
+    begin
+      Doc := FServer.Documents.GetDocument(Id);
+      if (Doc <> nil) and Doc.IsOpen then
+      begin
+        FDiagnostics.OnDocumentChanged(Id, FServer);
+        Break;
+      end;
+    end;
+  finally
+    Ids.Free();
+  end;
+end;
+
+procedure TServerAssembly.LoaderApplied;
+begin
+  RefreshSnapshots();
+  RepublishDiagnostics();
+end;
+
+procedure TServerAssembly.WireWorkspace;
+begin
+  if (FServer = nil) or (FLoader <> nil) then
+    Exit;
+  FLoader := TWorkspaceLoader.Create(FHost);
+  { Worker thread: both writes go through the server's locked frame writer. }
+  FLoader.OnLog := procedure(const AMessage: string)
+  begin
+    FServer.LogWarning(AMessage);
+  end;
+  FLoader.OnRefresh := procedure
+  begin
+    if FServer.ClientCaps.SupportsPullDiagnostics then
+      FServer.RequestDiagnosticRefresh();
+  end;
+  FLoader.OnApplied := procedure
+  begin
+    LoaderApplied();
+  end;
+
+  { Dispatcher thread from here on. }
+  FServer.OnBeforeMessage := procedure
+  begin
+    FLoader.DrainResult();
+  end;
+  FServer.OnInitialized := procedure
+  begin
+    LoaderFolders();
+    FLoader.Reload(FServer.ClientCaps.SupportsConfigurationPull);
+  end;
+  FServer.OnConfigurationChanged := procedure(ASettings: TConfigSettings)
+  begin
+    { ASettings belongs to the server: copied here, never kept. }
+    FLoader.ApplySettings(ASettings);
+    LoaderFolders();
+    FLoader.Reload(False);
+  end;
+  FServer.OnConfigurationAnswered := procedure
+  begin
+    FLoader.ConfigAnswered();
+  end;
+  FServer.OnManifestChanged := procedure
+  begin
+    LoaderFolders();
+    FLoader.Reload(False);
+  end;
+  FComposite.OnFoldersChanged := procedure
+  begin
+    LoaderFolders();
+    FLoader.Reload(FServer.ClientCaps.SupportsConfigurationPull);
+  end;
+end;
+
+procedure TServerAssembly.Shutdown;
+begin
+  if FLoader = nil then
+    Exit;
+  if not FLoader.Stop(DefaultStopJoinMs) then
+  begin
+    { The resolver did not return: leave the loader to the process exit. }
+    AbandonLoader(FLoader);
+    FLoader := nil;
   end;
 end;
 

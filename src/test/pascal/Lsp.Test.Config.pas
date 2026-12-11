@@ -38,6 +38,7 @@ type
     procedure TestPushPayloadWithoutBlaiseKeyDefaults;
     procedure TestPathWithUnicodeAndSpacesSurvives;
     procedure TestApplyEmptyPathRestoresDefault;
+    procedure TestApplyFolderProfilesUseFilePaths;
   end;
 
 implementation
@@ -443,6 +444,43 @@ begin
     finally
       Settings.Free();
     end;
+  finally
+    Config.Free();
+    Folders.Free();
+  end;
+end;
+
+procedure TTestLspConfig.TestApplyFolderProfilesUseFilePaths;
+var
+  Folders: TStringList;
+  Settings: TConfigSettings;
+  Config: TWorkspaceConfig;
+  Found: TStringList;
+  Error: string;
+  Ok: Boolean;
+begin
+  Folders := TStringList.Create();
+  Config := TWorkspaceConfig.Create();
+  try
+    Folders.Add('file:///ws/with%20space/a');
+    Folders.Add('file:///ws/b');
+    Folders.Add('file:///ws/c');
+    Ok := ParseReply('[{},{"profiles":["debug","x"]},{"profiles":[]},null]',
+      Folders, Settings, Error);
+    AssertTrue('parses: ' + Error, Ok);
+    try
+      ApplyToWorkspaceConfig(Settings, Config);
+    finally
+      Settings.Free();
+    end;
+    Found := Config.FindFolderProfiles('/ws/with space/a');
+    AssertNotNull('URI key converted to the file path (decoded)', Found);
+    AssertEquals('two profiles kept in order', 'debug,x', Found.Get(0) + ',' + Found.Get(1));
+    AssertTrue('folder with empty profiles has no entry',
+      Config.FindFolderProfiles('/ws/b') = nil);
+    AssertTrue('folder with null entry has no entry',
+      Config.FindFolderProfiles('/ws/c') = nil);
+    AssertEquals('global profiles untouched', Int64(0), Int64(Config.Profiles.Count));
   finally
     Config.Free();
     Folders.Free();

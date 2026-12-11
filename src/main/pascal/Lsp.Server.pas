@@ -81,6 +81,11 @@ type
     is needed (for example with ApplyToWorkspaceConfig) before returning. }
   TConfigChangeNotification = reference to procedure(ASettings: TConfigSettings);
 
+  { Parameterless server event (initialized, configuration answered, a
+    project.xml reported changed, about to process a message). All fire on the
+    dispatcher thread. }
+  TServerEvent = reference to procedure;
+
   { What to do with the response to a server-to-client request. }
   TResponseKind = (rkIgnore, rkConfiguration);
 
@@ -89,6 +94,10 @@ type
     FDocuments: TDocumentStore;
     FOnRenameFiles: TRenameFilesNotification;
     FOnConfigurationChanged: TConfigChangeNotification;
+    FOnInitialized: TServerEvent;
+    FOnConfigurationAnswered: TServerEvent;
+    FOnManifestChanged: TServerEvent;
+    FOnBeforeMessage: TServerEvent;
     FPendingResponses: TDictionary<string, TResponseKind>;
     FPendingLock: TCriticalSection;
     FClientInitialized: Boolean;
@@ -139,6 +148,8 @@ type
 
     procedure PublishDiagnostics(const AUri: string; AVersion: Int64; AHasVersion: Boolean; const ADiags: array of TLspDiagnostic);
     procedure RequestDiagnosticRefresh;
+    { Sends a window/logMessage of type Warning. Thread-safe (writer lock only). }
+    procedure LogWarning(const AText: string);
 
     property Documents: TDocumentStore read FDocuments;
     property ClientCaps: TClientCapabilities read FClientCaps;
@@ -149,6 +160,15 @@ type
     property Handler: ILspRequestHandler read FHandler write FHandler;
     property OnRenameFiles: TRenameFilesNotification read FOnRenameFiles write FOnRenameFiles;
     property OnConfigurationChanged: TConfigChangeNotification read FOnConfigurationChanged write FOnConfigurationChanged;
+    { After the client's initialized notification, before the first configuration request. }
+    property OnInitialized: TServerEvent read FOnInitialized write FOnInitialized;
+    { After a workspace/configuration response was handled, whether it was
+      accepted, unchanged, malformed or an error. Fires after OnConfigurationChanged. }
+    property OnConfigurationAnswered: TServerEvent read FOnConfigurationAnswered write FOnConfigurationAnswered;
+    { A workspace/didChangeWatchedFiles notification named a project.xml file. }
+    property OnManifestChanged: TServerEvent read FOnManifestChanged write FOnManifestChanged;
+    { At the start of every ProcessSingleMessage, before the message is parsed. }
+    property OnBeforeMessage: TServerEvent read FOnBeforeMessage write FOnBeforeMessage;
     property Writer: TLspFrameWriter read FWriter;
   end;
 
@@ -508,6 +528,8 @@ begin
   if FState = ssUninitialized then
     FState := ssInitialized;
   FClientInitialized := True;
+  if Assigned(FOnInitialized) then
+    FOnInitialized();
   RequestConfiguration();
 end;
 
@@ -892,6 +914,11 @@ begin
   Result := True;
 end;
 
+procedure TLspServer.LogWarning(const AText: string);
+begin
+  SendLogMessage(2, AText);
+end;
+
 procedure TLspServer.SendLogMessage(AType: Int64; const AText: string);
 var
   ParamsObj: TJSONObject;
@@ -991,6 +1018,8 @@ begin
       else
         SendLogMessage(2, 'Ignoring workspace/configuration response: ' + Reason);
     end;
+    if Assigned(FOnConfigurationAnswered) then
+      FOnConfigurationAnswered();
     if FConfigDirty then
       RequestConfiguration();
   end;
@@ -1002,10 +1031,12 @@ var
   I: Int;
   ChangeUri, FilePath: string;
   ChangeType: Int64;
+  ManifestSeen: Boolean;
 begin
   if (AParams = nil) or (AParams.JSONType <> jtObject) then
     Exit;
 
+  ManifestSeen := False;
   ChangesNode := AParams.FindPath('changes');
   if (ChangesNode = nil) or (ChangesNode.JSONType <> jtArray) then
     Exit;
@@ -1029,9 +1060,15 @@ begin
           else if ChangeType = 3 then
             FDocuments.OnDiskDeleted(FilePath);
         end;
+        if (not ManifestSeen) and
+           ((ChangeUri = 'project.xml') or EndsText('/project.xml', ChangeUri)) then
+          ManifestSeen := True;
       end;
     end;
   end;
+
+  if ManifestSeen and Assigned(FOnManifestChanged) then
+    FOnManifestChanged();
 end;
 
 { Mirrors a client file rename in the open-buffer store, then hands each
@@ -1103,6 +1140,9 @@ var
 begin
   if FState = ssExited then
     Exit(False);
+
+  if Assigned(FOnBeforeMessage) then
+    FOnBeforeMessage();
 
   Result := True;
   if not ParseJsonRpcMessage(ABody, Msg, ErrCode, ErrMsg) then

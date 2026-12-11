@@ -49,8 +49,9 @@ begin
       try
         { The assembly owns the analysis host, the frontend adapter, every
           leaf handler and the multiplexing composite. Provider wiring
-          follows card merges; project-graph loading is standalone until
-          the G1 workspace pass lands. }
+          follows card merges. WireWorkspace loads the PasBuild project
+          graph on a worker thread; analysis is standalone until a graph
+          arrives and whenever no project.xml exists. }
         Assembly := TServerAssembly.Create();
         try
           { Attach first: leaves bind the live server for open-buffer
@@ -71,8 +72,11 @@ begin
           Assembly.WireFormat();
           Assembly.WireLinks();
           Assembly.WireMoves();
+          Assembly.WireWorkspace();
           WriteLn(StdErr, 'blaise-lsp server starting on stdio...');
           ExitCode := Server.Run();
+          { Stop the load worker (bounded) before the process exits. }
+          Assembly.Shutdown();
           WriteLn(StdErr, 'blaise-lsp server exited with code ' + IntToStr(ExitCode));
         finally
           Assembly.Free();
