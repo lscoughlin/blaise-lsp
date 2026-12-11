@@ -170,16 +170,41 @@ function TIdeCompositeHandler.HandleRequest(const AMethod: string;
   out AErrCode: Int32; out AErrMsg: string): Boolean;
 var
   I: Int;
+  SavedCode: Int32;
+  SavedMsg: string;
+  HasRefusal: Boolean;
 begin
   Result := False;
   AResult := nil;
   AErrCode := LSP_ERR_METHOD_NOT_FOUND;
   AErrMsg := 'Method not found: ' + AMethod;
+  { A leaf that refuses a request (rename collision, no target, bad
+    identifier) reports False with its own error code and message. Later
+    leaves reset the out-params to the method-not-found default on entry,
+    which used to clobber the refusal. Keep the first refusal and restore
+    the default before asking the next leaf, so a later leaf can still
+    answer True while the refusal survives when none does. }
+  SavedCode := 0;
+  SavedMsg := '';
+  HasRefusal := False;
   for I := 0 to FHandlers.Count - 1 do
   begin
     if FHandlers[I].HandleRequest(AMethod, AParams, ACancel, AResult,
       AErrCode, AErrMsg) then
       Exit(True);
+    if not HasRefusal and (AErrCode <> LSP_ERR_METHOD_NOT_FOUND) then
+    begin
+      SavedCode := AErrCode;
+      SavedMsg := AErrMsg;
+      HasRefusal := True;
+    end;
+    AErrCode := LSP_ERR_METHOD_NOT_FOUND;
+    AErrMsg := 'Method not found: ' + AMethod;
+  end;
+  if HasRefusal then
+  begin
+    AErrCode := SavedCode;
+    AErrMsg := SavedMsg;
   end;
 end;
 

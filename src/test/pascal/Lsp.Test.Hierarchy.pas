@@ -163,6 +163,7 @@ type
   published
     procedure TestPrepareCallOverloadDistinct;
     procedure TestPrepareOnDeclaration;
+    procedure TestPrepareZeroSpanRoutineUsesNameSpan;
     procedure TestUnboundPrepareYieldsEmpty;
     procedure TestIncomingDirectionAndRanges;
     procedure TestOutgoingDirectionAndRanges;
@@ -868,6 +869,58 @@ begin
         AssertEquals('Interface name prepares one item', Int64(1), Int64(Items.Count));
         AssertTrue('Interface resolves by key', Items[0].DeclKey = 'HierLib.IDevice');
         AssertTrue('Interface item names IDevice', Items[0].Name = 'IDevice');
+      finally
+        Items.Free();
+      end;
+    finally
+      Snap.Free();
+    end;
+  finally
+    Host.Free();
+    Frontend.Free();
+  end;
+end;
+
+procedure TTestLspHierarchy.TestPrepareZeroSpanRoutineUsesNameSpan;
+var
+  Frontend: THierarchyScriptFrontend;
+  Host: TAnalysisHost;
+  LibId, AppId: TFileId;
+  Snap: TAnalysisSnapshot;
+  Sem: TFileSemanticFacts;
+  Items: TList<THierarchyItem>;
+  D: TSemanticDecl;
+  I: Int;
+  Found: Boolean;
+begin
+  { The real frontend publishes zero routine extents until compiler
+    tooling spans land; the authored name span must still prepare. }
+  Frontend := OpenStandardHost(Host, LibId, AppId);
+  try
+    Snap := Host.CreateSnapshot();
+    try
+      Sem := Snap.GetSemantics(LibId);
+      AssertTrue('Library semantics present', Sem <> nil);
+      Found := False;
+      for I := 0 to Sem.Decls.Count - 1 do
+      begin
+        if Sem.Decls[I].DeclKey = 'HierLib.Render$1' then
+        begin
+          D := Sem.Decls[I];
+          D.Span := MakeByteSpan(0, 0);
+          Sem.Decls[I] := D;
+          Found := True;
+          Break;
+        end;
+      end;
+      AssertTrue('Render$1 decl present', Found);
+      Items := PrepareCallHierarchy(Snap, LibId, HierOffset(HIER_LIB_TEXT, 'Render', 1));
+      try
+        AssertEquals('Zero-span routine still prepares one item', Int64(1), Int64(Items.Count));
+        AssertTrue('Zero-span routine resolves to $1', Items[0].DeclKey = 'HierLib.Render$1');
+        AssertTrue('Item range falls back to the name span',
+          (Items[0].Span.StartOffset = D.NameSpan.StartOffset) and
+          (Items[0].Span.EndOffset = D.NameSpan.EndOffset));
       finally
         Items.Free();
       end;
