@@ -14,7 +14,7 @@ interface
 uses
   SysUtils, Classes, Generics.Collections,
   Json.Types,
-  Lsp.Project;
+  Lsp.Text, Lsp.Project;
 
 const
   SectionToolchain = 'blaise.toolchain';
@@ -69,8 +69,12 @@ function ParseConfigurationResponse(AResult: TJSONData; const AFolderUris: TStri
 function ParsePushedSettings(ASettings: TJSONData; out AParsed: TConfigSettings;
   out AError: string): Boolean;
 
-{ Copies the toolchain and global profile fields into AConfig. An empty
-  pasbuildPath sets the default executable name. }
+{ Copies the toolchain, the global profiles and the per-folder profiles into
+  AConfig. An empty pasbuildPath sets the default executable name. The client
+  keys folder profiles by folder URI; they are stored under the folder's file
+  path, which is what the project loader looks up. A folder with no profiles
+  gets no entry (it uses the global list). Entries are only ever added, so
+  pass a fresh TWorkspaceConfig to drop folders that were removed. }
 procedure ApplyToWorkspaceConfig(ASettings: TConfigSettings; AConfig: TWorkspaceConfig);
 
 implementation
@@ -417,6 +421,9 @@ end;
 procedure ApplyToWorkspaceConfig(ASettings: TConfigSettings; AConfig: TWorkspaceConfig);
 var
   I: Int;
+  Keys: TList<string>;
+  Key, FolderPath: string;
+  Profiles: TStringList;
 begin
   if ASettings.ToolchainPasBuild = '' then
     AConfig.PasBuildExecutable := DefaultPasBuildExecutable
@@ -427,6 +434,21 @@ begin
   AConfig.Profiles.Clear();
   for I := 0 to ASettings.GlobalProfiles.Count - 1 do
     AConfig.Profiles.Add(ASettings.GlobalProfiles.Get(I));
+
+  Keys := ASettings.FolderProfiles.Keys();
+  try
+    for I := 0 to Keys.Count - 1 do
+    begin
+      Key := Keys.Get(I);
+      Profiles := nil;
+      if (ASettings.FolderProfiles.TryGetValue(Key, Profiles)) and
+         (Profiles <> nil) and (Profiles.Count > 0) and
+         UriToFilePath(Key, FolderPath) then
+        AConfig.SetFolderProfiles(FolderPath, Profiles);
+    end;
+  finally
+    Keys.Free();
+  end;
 end;
 
 end.

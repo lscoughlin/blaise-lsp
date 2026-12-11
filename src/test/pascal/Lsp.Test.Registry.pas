@@ -30,7 +30,8 @@ uses
   Lsp.Test.Links,
   Lsp.Test.Moves,
   Lsp.Test.Config,
-  Lsp.Test.ServerConfig;
+  Lsp.Test.ServerConfig,
+  Lsp.Test.Workspace;
 
 implementation
 

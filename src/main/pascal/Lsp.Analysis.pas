@@ -140,7 +140,15 @@ type
     function ApplyProjectGraph(AGraph: TProjectGraph): Boolean;
     function ApplyDiskChange(const APath: string): Boolean;
     function ApplyDiskDeleted(const APath: string): Boolean;
+    { Revision bump only: nothing in snapshot code reads the configuration
+      (the compiler path and profiles reach analysis through the project
+      graph's contexts), so AConfig is not stored. }
     function ApplyConfigChange(AConfig: TWorkspaceConfig): Boolean;
+    { Re-analyses every open document after the project graph changed, so its
+      context follows the new graph. Cached facts of other contexts for those
+      files are dropped first (a snapshot looks facts up by file id). Call it
+      from the dispatcher thread only: it frees facts that a snapshot shares. }
+    procedure ReanalyseOpenDocuments;
 
     function CreateSnapshot(): TAnalysisSnapshot;
 
@@ -1258,6 +1266,55 @@ begin
   try
     Inc(FRevision);
     Result := True;
+  finally
+    FLock.Leave();
+  end;
+end;
+
+procedure TAnalysisHost.ReanalyseOpenDocuments;
+var
+  Overlays: TDictionary<string, string>;
+  Paths, CacheKeys: TList<string>;
+  Path, CacheKey, Suffix: string;
+  FileId: TFileId;
+  Entry: TSemanticCacheEntry;
+begin
+  FLock.Enter();
+  try
+    Inc(FRevision);
+    Overlays := TDictionary<string, string>.Create();
+    try
+      FStore.CollectOpenOverlays(Overlays);
+      Paths := Overlays.Keys();
+      try
+        for Path in Paths do
+        begin
+          FileId := FStore.FindByPath(Path);
+          if FileId <= 0 then
+            Continue;
+          Suffix := ':' + IntToStr(FileId);
+          CacheKeys := FSemanticCache.Keys();
+          try
+            for CacheKey in CacheKeys do
+            begin
+              if EndsStr(Suffix, CacheKey) and
+                 FSemanticCache.TryGetValue(CacheKey, Entry) then
+              begin
+                Entry.Free();
+                FSemanticCache.Remove(CacheKey);
+              end;
+            end;
+          finally
+            CacheKeys.Free();
+          end;
+          AnalyseDocumentLocked(FileId);
+        end;
+      finally
+        Paths.Free();
+      end;
+    finally
+      Overlays.Free();
+    end;
   finally
     FLock.Leave();
   end;
