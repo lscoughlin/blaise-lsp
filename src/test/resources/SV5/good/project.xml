@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>sv5-two-unit</name>
+  <version>0.1.0-SNAPSHOT</version>
+  <license>BSD-3-Clause</license>
+
+  <build>
+    <packaging>application</packaging>
+    <mainSource>Hello.pas</mainSource>
+    <executableName>hello</executableName>
+    <outputDirectory>target</outputDirectory>
+  </build>
+
+  <compilers>
+    <compiler>
+      <name>blaise</name>
+      <minimumVersion>0.16.0</minimumVersion>
+    </compiler>
+  </compilers>
+
+  <profiles>
+    <profile>
+      <id>debug</id>
+      <defines>
+        <define>DEBUG</define>
+      </defines>
+      <compilerOptions>
+        <option>--debug-opdf</option>
+      </compilerOptions>
+    </profile>
+    <profile>
+      <id>release</id>
+      <defines>
+        <define>RELEASE</define>
+      </defines>
+    </profile>
+  </profiles>
+</project>
