@@ -36,6 +36,10 @@ type
     procedure TestLoadWorkspaceRetainsStaleGraphOnFailure;
     procedure TestFindContainingAndAggregatorProjectXml;
     procedure TestWorkspaceWatcherRescanFallback;
+    procedure TestFolderProfilesOverrideGlobal;
+    procedure TestFolderProfilesFallBackToGlobal;
+    procedure TestFolderProfilesNormalisePaths;
+    procedure TestLoadWorkspaceUsesPerFolderProfiles;
   end;
 
 implementation
@@ -882,6 +886,128 @@ begin
 
     Watcher.UnwatchPath(FileA);
     AssertEquals('tracked count after unwatch', Int64(0), Int64(Watcher.TrackedCount));
+  finally
+    CleanTempRoot(TmpRoot);
+  end;
+end;
+
+procedure TTestLspProject.TestFolderProfilesOverrideGlobal;
+var
+  Cfg: TWorkspaceConfig;
+  Own: TStringList;
+  Args: TList<string>;
+begin
+  Cfg := TWorkspaceConfig.Create();
+  Cfg.Profiles.Add('global');
+  Own := TStringList.Create();
+  Own.Add('local-a');
+  Own.Add('local-b');
+  Cfg.SetFolderProfiles('/ws/app', Own);
+
+  Args := TProjectLoader.BuildResolveArgs(Cfg, '', '/ws/app');
+  AssertEquals('folder arg count', Int64(3), Int64(Args.Count));
+  AssertEquals('folder arg 0 is resolve', 'resolve', Args[0]);
+  AssertEquals('folder arg 1', '-p', Args[1]);
+  AssertEquals('folder profiles replace global', 'local-a,local-b', Args[2]);
+
+  { The two-argument form keeps using the global list. }
+  Args := TProjectLoader.BuildResolveArgs(Cfg, '');
+  AssertEquals('global arg count', Int64(3), Int64(Args.Count));
+  AssertEquals('global profiles unchanged', 'global', Args[2]);
+end;
+
+procedure TTestLspProject.TestFolderProfilesFallBackToGlobal;
+var
+  Cfg: TWorkspaceConfig;
+  Args: TList<string>;
+begin
+  Cfg := TWorkspaceConfig.Create();
+  Cfg.Profiles.Add('global');
+
+  Args := TProjectLoader.BuildResolveArgs(Cfg, '', '/ws/other');
+  AssertEquals('unknown folder arg count', Int64(3), Int64(Args.Count));
+  AssertEquals('unknown folder uses global', 'global', Args[2]);
+
+  { An entry with no profiles replaces the global list with nothing, so no -p. }
+  Cfg.SetFolderProfiles('/ws/bare', nil);
+  Args := TProjectLoader.BuildResolveArgs(Cfg, '', '/ws/bare');
+  AssertEquals('empty folder entry passes no -p', Int64(1), Int64(Args.Count));
+  AssertEquals('empty folder entry arg 0', 'resolve', Args[0]);
+end;
+
+procedure TTestLspProject.TestFolderProfilesNormalisePaths;
+var
+  Cfg: TWorkspaceConfig;
+  Own, Found: TStringList;
+begin
+  Cfg := TWorkspaceConfig.Create();
+  Own := TStringList.Create();
+  Own.Add('local');
+  Cfg.SetFolderProfiles('/ws/x/../app/', Own);
+  { The stored copy must not follow later changes to the caller's list. }
+  Own.Clear();
+
+  Found := Cfg.FindFolderProfiles('/ws/app');
+  AssertNotNull('normalised lookup finds the entry', Found);
+  AssertEquals('stored copy has one profile', Int64(1), Int64(Found.Count));
+  AssertEquals('stored copy keeps the profile', 'local', Found[0]);
+  AssertTrue('other folder has no entry', Cfg.FindFolderProfiles('/ws/other') = nil);
+  AssertTrue('empty path has no entry', Cfg.FindFolderProfiles('') = nil);
+end;
+
+procedure TTestLspProject.TestLoadWorkspaceUsesPerFolderProfiles;
+var
+  TmpRoot, FolderA, FolderB, ScriptPath, LogPath, JsonPath, Script: string;
+  Folders, Own, Lines: TStringList;
+  Cfg: TWorkspaceConfig;
+  Graph: TProjectGraph;
+begin
+  { The fake pasbuild is a POSIX shell script. }
+  if DirectorySeparator = '\' then
+    Ignore('fake pasbuild is a POSIX shell script');
+
+  TmpRoot := MakeTempRoot('folder-profiles');
+  try
+    { The second folder's path contains a space. }
+    FolderA := TmpRoot + '/alpha';
+    FolderB := TmpRoot + '/folder with space/beta';
+    AssertTrue('create folder alpha', ForceDirectories(FolderA));
+    AssertTrue('create folder beta', ForceDirectories(FolderB));
+    WriteFile(FolderA + '/project.xml', '<project><name>alpha</name></project>');
+    WriteFile(FolderB + '/project.xml', '<project><name>beta</name></project>');
+
+    { The fake records its working directory and argv, then prints a resolve result. }
+    LogPath := TmpRoot + '/argv.log';
+    JsonPath := TmpRoot + '/resolve.json';
+    WriteFile(JsonPath, JSON_SINGLE_FULL);
+    ScriptPath := TmpRoot + '/fake-pasbuild';
+    Script := '#!/bin/sh' + #10 +
+      'echo "$(pwd)|$*" >> ''' + LogPath + '''' + #10 +
+      'cat ''' + JsonPath + '''' + #10;
+    WriteFile(ScriptPath, Script);
+    SetPermissions(ScriptPath, $1ED);
+
+    Folders := TStringList.Create();
+    Folders.Add(FolderA);
+    Folders.Add(FolderB);
+
+    Own := TStringList.Create();
+    Own.Add('beta');
+    Cfg := TWorkspaceConfig.Create();
+    Cfg.PasBuildExecutable := ScriptPath;
+    Cfg.Profiles.Add('global');
+    Cfg.SetFolderProfiles(FolderB, Own);
+
+    Graph := TProjectLoader.LoadWorkspace(Folders, Cfg, nil);
+    AssertFalse('fake resolve succeeded: ' + Graph.LastError, Graph.Stale);
+
+    Lines := TStringList.Create();
+    Lines.LoadFromFile(LogPath);
+    AssertEquals('one resolve per folder', Int64(2), Int64(Lines.Count));
+    AssertTrue('alpha resolved with global profiles',
+      Pos('alpha|resolve -p global', Lines[0]) > 0);
+    AssertTrue('beta resolved with its own profiles',
+      Pos('folder with space/beta|resolve -p beta', Lines[1]) > 0);
   finally
     CleanTempRoot(TmpRoot);
   end;

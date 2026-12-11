@@ -95,8 +95,15 @@ type
     FSelectedModule: string;
     FSelectedContextId: string;
     FLibraryPaths: TStringList;
+    FFolderProfiles: TDictionary<string, TStringList>;
   public
     constructor Create;
+    destructor Destroy; override;
+
+    { Stores a copy of AProfiles for one workspace folder, keyed by its normalised path. }
+    procedure SetFolderProfiles(const AFolderPath: string; AProfiles: TStringList);
+    { The profiles stored for a folder, or nil when the folder has no entry. }
+    function FindFolderProfiles(const AFolderPath: string): TStringList;
 
     property PasBuildExecutable: string read FPasBuildExecutable write FPasBuildExecutable;
     property CompilerPath: string read FCompilerPath write FCompilerPath;
@@ -146,7 +153,11 @@ type
     static function FindContainingProjectXml(const AStartPath: string): string;
     static function FindAggregatorProjectXml(const AModuleProjectXml: string): string;
     static function BuildResolveArgs(AConfig: TWorkspaceConfig;
-      const AModule: string): TList<string>;
+      const AModule: string): TList<string>; overload;
+    { Uses the folder's own profiles when AConfig has an entry for AFolderPath,
+      else AConfig.Profiles.  An empty AFolderPath never matches an entry. }
+    static function BuildResolveArgs(AConfig: TWorkspaceConfig;
+      const AModule, AFolderPath: string): TList<string>; overload;
     static function ParseResolveJson(const AJsonText, AWorkspaceRoot: string;
       AOutGraph: TProjectGraph; out AError: string): Boolean;
     static function CreateStandaloneContext(const ADocPath: string;
@@ -518,6 +529,23 @@ end;
   TWorkspaceConfig
   --------------------------------------------------------------------------- }
 
+{ The key a folder's profiles are stored under: the same normalisation
+  LoadWorkspace applies to a workspace folder. }
+function FolderProfileKey(const AFolderPath: string): string;
+var
+  Folder: string;
+begin
+  Folder := Trim(AFolderPath);
+  if Folder = '' then
+  begin
+    Result := '';
+    Exit;
+  end;
+  if not IsAbsolutePath(Folder) then
+    Folder := ExpandFileName(Folder);
+  Result := NormalizeProjectPath(Folder);
+end;
+
 constructor TWorkspaceConfig.Create;
 begin
   inherited Create();
@@ -527,6 +555,52 @@ begin
   FSelectedModule := '';
   FSelectedContextId := '';
   FLibraryPaths := TStringList.Create();
+  FFolderProfiles := TDictionary<string, TStringList>.Create();
+end;
+
+destructor TWorkspaceConfig.Destroy;
+var
+  OwnedLists: TList<TStringList>;
+  L: TStringList;
+begin
+  { The stored lists are private copies made by SetFolderProfiles. }
+  OwnedLists := FFolderProfiles.Values();
+  try
+    for L in OwnedLists do
+      L.Free();
+  finally
+    OwnedLists.Free();
+  end;
+  FFolderProfiles.Free();
+  inherited Destroy();
+end;
+
+procedure TWorkspaceConfig.SetFolderProfiles(const AFolderPath: string;
+  AProfiles: TStringList);
+var
+  Key: string;
+  Copy: TStringList;
+begin
+  Key := FolderProfileKey(AFolderPath);
+  if Key = '' then
+    Exit;
+  Copy := TStringList.Create();
+  if Assigned(AProfiles) then
+    Copy.AddStrings(AProfiles);
+  FFolderProfiles[Key] := Copy;
+end;
+
+function TWorkspaceConfig.FindFolderProfiles(const AFolderPath: string): TStringList;
+var
+  Key: string;
+  Found: TStringList;
+begin
+  Result := nil;
+  Key := FolderProfileKey(AFolderPath);
+  if Key = '' then
+    Exit;
+  if FFolderProfiles.TryGetValue(Key, Found) then
+    Result := Found;
 end;
 
 { ---------------------------------------------------------------------------
@@ -957,7 +1031,14 @@ end;
 
 static function TProjectLoader.BuildResolveArgs(AConfig: TWorkspaceConfig;
   const AModule: string): TList<string>;
+begin
+  Result := BuildResolveArgs(AConfig, AModule, '');
+end;
+
+static function TProjectLoader.BuildResolveArgs(AConfig: TWorkspaceConfig;
+  const AModule, AFolderPath: string): TList<string>;
 var
+  ProfileSource: TStringList;
   ProfileList: TList<string>;
   I: Int;
   P, EffectiveModule: string;
@@ -967,12 +1048,16 @@ begin
 
   if Assigned(AConfig) then
   begin
-    if Assigned(AConfig.Profiles) and (AConfig.Profiles.Count > 0) then
+    ProfileSource := AConfig.FindFolderProfiles(AFolderPath);
+    if ProfileSource = nil then
+      ProfileSource := AConfig.Profiles;
+
+    if Assigned(ProfileSource) and (ProfileSource.Count > 0) then
     begin
       ProfileList := TList<string>.Create();
-      for I := 0 to AConfig.Profiles.Count - 1 do
+      for I := 0 to ProfileSource.Count - 1 do
       begin
-        P := Trim(AConfig.Profiles[I]);
+        P := Trim(ProfileSource[I]);
         if P <> '' then
           ProfileList.Add(P);
       end;
@@ -1565,7 +1650,7 @@ begin
   begin
     ResolveDir := ResolveDirs[I];
     NormFolder := ResolveWsRoots[I];
-    Args := BuildResolveArgs(AConfig, '');
+    Args := BuildResolveArgs(AConfig, '', NormFolder);
 
     StdOut := '';
     StdErr := '';
