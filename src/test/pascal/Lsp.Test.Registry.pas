@@ -24,6 +24,7 @@ uses
   Lsp.Test.Tokens,
   Lsp.Test.Hints,
   Lsp.Test.Rename,
+  Lsp.Test.Assembly,
   Lsp.Test.Actions,
   Lsp.Test.Format,
   Lsp.Test.Links,
