@@ -9,7 +9,7 @@ interface
 uses
   SysUtils, Classes, Streams, StrUtils, Generics.Collections,
   Json.Types, Json.Parser, Json.Writer,
-  Lsp.Types, Lsp.Transport, Lsp.Text;
+  Lsp.Types, Lsp.Transport, Lsp.Text, Lsp.Config;
 
 type
   TServerState = (
@@ -37,6 +37,7 @@ type
     FSupportsDynamicFileWatchers: Boolean;
     FSupportsCompletionResolve: Boolean;
     FSupportsCodeActionResolve: Boolean;
+    FSupportsConfigurationPull: Boolean;
     FSemanticTokenTypes: TStringList;
     FSemanticTokenModifiers: TStringList;
   public
@@ -60,6 +61,7 @@ type
     property SupportsDynamicFileWatchers: Boolean read FSupportsDynamicFileWatchers write FSupportsDynamicFileWatchers;
     property SupportsCompletionResolve: Boolean read FSupportsCompletionResolve write FSupportsCompletionResolve;
     property SupportsCodeActionResolve: Boolean read FSupportsCodeActionResolve write FSupportsCodeActionResolve;
+    property SupportsConfigurationPull: Boolean read FSupportsConfigurationPull write FSupportsConfigurationPull;
     property SemanticTokenTypes: TStringList read FSemanticTokenTypes;
     property SemanticTokenModifiers: TStringList read FSemanticTokenModifiers;
   end;
@@ -74,10 +76,26 @@ type
 
   TRenameFilesNotification = reference to procedure(const AOldUri, ANewUri: string);
 
+  { Called when the client's configuration differs from the last one applied.
+    ASettings is owned by the server and is valid only for the call: copy what
+    is needed (for example with ApplyToWorkspaceConfig) before returning. }
+  TConfigChangeNotification = reference to procedure(ASettings: TConfigSettings);
+
+  { What to do with the response to a server-to-client request. }
+  TResponseKind = (rkIgnore, rkConfiguration);
+
   TLspServer = class
   private
     FDocuments: TDocumentStore;
     FOnRenameFiles: TRenameFilesNotification;
+    FOnConfigurationChanged: TConfigChangeNotification;
+    FPendingResponses: TDictionary<string, TResponseKind>;
+    FPendingLock: TCriticalSection;
+    FClientInitialized: Boolean;
+    FConfigInFlight: Boolean;
+    FConfigDirty: Boolean;
+    FConfigFolders: TStringList;
+    FLastSettings: TConfigSettings;
     FReader: TLspFrameReader;
     FWriter: TLspFrameWriter;
     FClientCaps: TClientCapabilities;
@@ -106,6 +124,12 @@ type
 
     procedure RegisterActiveRequest(const AIdKey: string; AToken: TCancelToken);
     procedure UnregisterActiveRequest(const AIdKey: string);
+
+    function SendServerRequest(const AMethod: string; AParams: TJSONData; AKind: TResponseKind): Boolean;
+    procedure SendLogMessage(AType: Int64; const AText: string);
+    procedure RequestConfiguration;
+    procedure ApplyNewSettings(ASettings: TConfigSettings);
+    procedure HandleClientResponse(const AMsg: TJsonRpcMessage);
   public
     constructor Create(AInStream: TInputStream; AOutStream: TOutputStream; AHandler: ILspRequestHandler = nil);
     destructor Destroy; override;
@@ -124,6 +148,7 @@ type
     property RootUri: string read FRootUri;
     property Handler: ILspRequestHandler read FHandler write FHandler;
     property OnRenameFiles: TRenameFilesNotification read FOnRenameFiles write FOnRenameFiles;
+    property OnConfigurationChanged: TConfigChangeNotification read FOnConfigurationChanged write FOnConfigurationChanged;
     property Writer: TLspFrameWriter read FWriter;
   end;
 
@@ -166,6 +191,7 @@ begin
   FSupportsDynamicFileWatchers := False;
   FSupportsCompletionResolve := False;
   FSupportsCodeActionResolve := False;
+  FSupportsConfigurationPull := False;
   FSemanticTokenTypes := TStringList.Create();
   FSemanticTokenModifiers := TStringList.Create();
 end;
@@ -198,6 +224,7 @@ begin
   FSupportsDynamicFileWatchers := False;
   FSupportsCompletionResolve := False;
   FSupportsCodeActionResolve := False;
+  FSupportsConfigurationPull := False;
   FSemanticTokenTypes.Clear();
   FSemanticTokenModifiers.Clear();
 
@@ -319,6 +346,10 @@ begin
   Node := CapsObj.FindPath('workspace.didChangeWatchedFiles.dynamicRegistration');
   if (Node <> nil) and (Node.JSONType = jtBoolean) then
     FSupportsDynamicFileWatchers := Node.AsBoolean;
+
+  Node := CapsObj.FindPath('workspace.configuration');
+  if (Node <> nil) and (Node.JSONType = jtBoolean) then
+    FSupportsConfigurationPull := Node.AsBoolean;
 end;
 
 { TLspServer }
@@ -338,10 +369,22 @@ begin
   FActiveRequestsLock := TCriticalSection.Create();
   FHandler := AHandler;
   FNextServerReqId := 1;
+  FPendingResponses := TDictionary<string, TResponseKind>.Create();
+  FPendingLock := TCriticalSection.Create();
+  FClientInitialized := False;
+  FConfigInFlight := False;
+  FConfigDirty := False;
+  FConfigFolders := TStringList.Create();
+  FLastSettings := nil;
 end;
 
 destructor TLspServer.Destroy;
 begin
+  if FLastSettings <> nil then
+    FLastSettings.Free();
+  FConfigFolders.Free();
+  FPendingLock.Free();
+  FPendingResponses.Free();
   FActiveRequestsLock.Free();
   FActiveRequests.Free();
   FWorkspaceFolders.Free();
@@ -464,6 +507,8 @@ procedure TLspServer.HandleInitialized(AParams: TJSONData);
 begin
   if FState = ssUninitialized then
     FState := ssInitialized;
+  FClientInitialized := True;
+  RequestConfiguration();
 end;
 
 function TLspServer.HandleShutdown(const AId: TJsonRpcId): string;
@@ -795,6 +840,7 @@ begin
 
     if FHandler <> nil then
       FHandler.OnWorkspaceChanged(AddedList, RemovedList, Self);
+    RequestConfiguration();
   finally
     AddedList.Free();
     RemovedList.Free();
@@ -802,8 +848,152 @@ begin
 end;
 
 procedure TLspServer.HandleDidChangeConfiguration(AParams: TJSONData);
+var
+  SettingsNode: TJSONData;
+  Parsed: TConfigSettings;
+  Reason: string;
 begin
-  { Configuration updates are accepted without error; settings handling hooks in here. }
+  if not FClientInitialized then
+    Exit;
+
+  { Pull clients: the payload only means "ask again" (S-D1). }
+  if FClientCaps.SupportsConfigurationPull then
+  begin
+    RequestConfiguration();
+    Exit;
+  end;
+
+  SettingsNode := nil;
+  if (AParams <> nil) and (AParams.JSONType = jtObject) then
+    SettingsNode := AParams.FindPath('settings');
+  Parsed := nil;
+  if ParsePushedSettings(SettingsNode, Parsed, Reason) then
+    ApplyNewSettings(Parsed)
+  else
+    SendLogMessage(2, 'Ignoring workspace/didChangeConfiguration settings: ' + Reason);
+end;
+
+{ Sends a server-to-client request and registers how to route its response. }
+function TLspServer.SendServerRequest(const AMethod: string; AParams: TJSONData; AKind: TResponseKind): Boolean;
+var
+  Id: TJsonRpcId;
+  ReqJson: string;
+begin
+  FPendingLock.Enter();
+  try
+    Id := MakeIntId(FNextServerReqId);
+    Inc(FNextServerReqId);
+    FPendingResponses.SetItem(JsonRpcIdKey(Id), AKind);
+  finally
+    FPendingLock.Leave();
+  end;
+  ReqJson := BuildRequestJson(Id, AMethod, AParams);
+  FWriter.WriteFrame(ReqJson);
+  Result := True;
+end;
+
+procedure TLspServer.SendLogMessage(AType: Int64; const AText: string);
+var
+  ParamsObj: TJSONObject;
+begin
+  ParamsObj := TJSONObject.Create();
+  try
+    ParamsObj.Add('type', AType);
+    ParamsObj.Add('message', AText);
+    FWriter.WriteFrame(BuildNotificationJson('window/logMessage', ParamsObj));
+  finally
+    ParamsObj.Free();
+  end;
+end;
+
+{ Asks the client for its configuration (S-D1). Never two in flight: a request
+  made while one is pending sets the dirty flag and is sent when the response
+  arrives. The folder list is captured here for parsing that response. }
+procedure TLspServer.RequestConfiguration;
+var
+  ParamsObj: TJSONObject;
+  Items: TJSONArray;
+  I: Int;
+begin
+  if (not FClientInitialized) or (not FClientCaps.SupportsConfigurationPull) then
+    Exit;
+  if (FState <> ssInitialized) then
+    Exit;
+  if FConfigInFlight then
+  begin
+    FConfigDirty := True;
+    Exit;
+  end;
+
+  FConfigFolders.Clear();
+  for I := 0 to FWorkspaceFolders.Count - 1 do
+    FConfigFolders.Add(FWorkspaceFolders.Get(I));
+  FConfigInFlight := True;
+  FConfigDirty := False;
+
+  ParamsObj := TJSONObject.Create();
+  try
+    Items := BuildConfigurationRequestItems(FConfigFolders);
+    ParamsObj.Add('items', Items);
+    SendServerRequest('workspace/configuration', ParamsObj, rkConfiguration);
+  finally
+    ParamsObj.Free();
+  end;
+end;
+
+{ Takes ownership of ASettings. Invokes the hook when they differ from the
+  last applied settings, otherwise discards them. }
+procedure TLspServer.ApplyNewSettings(ASettings: TConfigSettings);
+begin
+  if (FLastSettings <> nil) and FLastSettings.SameAs(ASettings) then
+  begin
+    ASettings.Free();
+    Exit;
+  end;
+  if FLastSettings <> nil then
+    FLastSettings.Free();
+  FLastSettings := ASettings;
+  if Assigned(FOnConfigurationChanged) then
+    FOnConfigurationChanged(FLastSettings);
+end;
+
+{ Routes a client response (id plus result or error, no method). A response
+  whose id is not pending is dropped silently. }
+procedure TLspServer.HandleClientResponse(const AMsg: TJsonRpcMessage);
+var
+  Kind: TResponseKind;
+  Found: Boolean;
+  Settings: TConfigSettings;
+  Reason: string;
+begin
+  Kind := rkIgnore;
+  FPendingLock.Enter();
+  try
+    Found := FPendingResponses.TryGetValue(JsonRpcIdKey(AMsg.Id), Kind);
+    if Found then
+      FPendingResponses.Remove(JsonRpcIdKey(AMsg.Id));
+  finally
+    FPendingLock.Leave();
+  end;
+  if (not Found) or (Kind = rkIgnore) then
+    Exit;
+
+  if Kind = rkConfiguration then
+  begin
+    FConfigInFlight := False;
+    if AMsg.Kind = jrkErrorResponse then
+      SendLogMessage(2, 'workspace/configuration failed: ' + AMsg.ErrorMessage)
+    else
+    begin
+      Settings := nil;
+      if ParseConfigurationResponse(AMsg.Result, FConfigFolders, Settings, Reason) then
+        ApplyNewSettings(Settings)
+      else
+        SendLogMessage(2, 'Ignoring workspace/configuration response: ' + Reason);
+    end;
+    if FConfigDirty then
+      RequestConfiguration();
+  end;
 end;
 
 procedure TLspServer.HandleDidChangeWatchedFiles(AParams: TJSONData);
@@ -1023,7 +1213,9 @@ begin
       else if Method = 'workspace/didRenameFiles' then
         HandleDidRenameFiles(Msg.Params);
       { Unknown notifications are ignored per JSON-RPC 2.0 / LSP 3.17 }
-    end;
+    end
+    else if (Msg.Kind = jrkResponse) or (Msg.Kind = jrkErrorResponse) then
+      HandleClientResponse(Msg);
   finally
     if Msg.Params <> nil then
       Msg.Params.Free();
@@ -1182,12 +1374,8 @@ begin
 end;
 
 procedure TLspServer.RequestDiagnosticRefresh;
-var
-  ReqJson: string;
 begin
-  ReqJson := BuildRequestJson(MakeIntId(FNextServerReqId), 'workspace/diagnostic/refresh', nil);
-  Inc(FNextServerReqId);
-  FWriter.WriteFrame(ReqJson);
+  SendServerRequest('workspace/diagnostic/refresh', nil, rkIgnore);
 end;
 
 end.

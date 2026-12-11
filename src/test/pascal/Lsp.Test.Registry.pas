@@ -29,7 +29,8 @@ uses
   Lsp.Test.Format,
   Lsp.Test.Links,
   Lsp.Test.Moves,
-  Lsp.Test.Config;
+  Lsp.Test.Config,
+  Lsp.Test.ServerConfig;
 
 implementation
 
