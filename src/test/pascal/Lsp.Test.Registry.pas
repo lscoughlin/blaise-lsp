@@ -31,7 +31,8 @@ uses
   Lsp.Test.Moves,
   Lsp.Test.Config,
   Lsp.Test.ServerConfig,
-  Lsp.Test.Workspace;
+  Lsp.Test.Workspace,
+  Lsp.Test.ConfigTranscript;
 
 implementation
 
