@@ -28,7 +28,8 @@ uses
   Lsp.Test.Actions,
   Lsp.Test.Format,
   Lsp.Test.Links,
-  Lsp.Test.Moves;
+  Lsp.Test.Moves,
+  Lsp.Test.Config;
 
 implementation
 
