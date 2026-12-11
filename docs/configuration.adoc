@@ -1,0 +1,177 @@
+= blaise-lsp configuration
+:toc:
+:icons: font
+
+This document describes the client configuration that `blaise-lsp` accepts, when it reloads the project graph, and what the user sees when a resolve fails. It describes the server as built from this repository; the code it cites is in `src/main/pascal`.
+
+== The two sections
+
+The server reads two configuration sections:
+
+[cols="1,3",options="header"]
+|===
+|Section |Meaning
+
+|`blaise.toolchain`
+|Toolchain settings for the whole workspace. Asked for once, without a scope.
+
+|`blaise.project`
+|Project settings for one workspace folder. Asked for once per folder, with a `scopeUri` set to the folder URI.
+|===
+
+`blaise.toolchain` answers with an object of this shape:
+
+[source,json]
+----
+{ "pasbuildPath": "string", "compilerPath": "string" }
+----
+
+* `pasbuildPath` is the `pasbuild` executable the server runs for `pasbuild resolve`.
+* `compilerPath` is the compiler passed to `pasbuild` as `--compiler`.
+
+`blaise.project` answers with an object of this shape:
+
+[source,json]
+----
+{ "profiles": [ "string" ] }
+----
+
+`profiles` is the list of PasBuild profiles passed to `pasbuild resolve` as `-p`, joined with commas.
+
+Blank and non-string profile entries are dropped, and the remaining entries are trimmed. Order is kept, and it matters: a reordered list is a changed configuration.
+
+== Pull and push
+
+The server uses pull when the client sends `workspace.configuration` as a boolean in its `initialize` capabilities and the value is `true`.
+
+=== Pull clients
+
+The server sends a `workspace/configuration` request with one item for `blaise.toolchain` (no scope) followed by one item per workspace folder. The items are sent as `params.items`. The response is an array with the same length and order. The server reads the array positionally and rejects it if its length is not one plus the folder count.
+
+For two folders, the `items` array is:
+
+[source,json]
+----
+[{"section":"blaise.toolchain"},{"scopeUri":"file:///ws/a","section":"blaise.project"},{"scopeUri":"file:///ws/b","section":"blaise.project"}]
+----
+
+For a request with one folder, `file:///ws/a`, a matching response is:
+
+[source,json]
+----
+[{"pasbuildPath":"/opt/pb","compilerPath":"/opt/blaise"},{"profiles":["debug"," release "]}]
+----
+
+The first entry is the toolchain answer. The second is the answer for `file:///ws/a`, whose profiles are `debug` and `release`; the blank padding around `" release "` is removed.
+
+The server requests configuration:
+
+* after `initialized`;
+* after every `workspace/didChangeConfiguration` notification. The payload of that notification is ignored; it only means "ask again";
+* after every `workspace/didChangeWorkspaceFolders` notification.
+
+At most one configuration request is in flight. A request made while one is pending is sent when the pending answer arrives.
+
+A `null` entry in the response means "unset". An error response, a non-array result, a wrong length, or an entry of the wrong type leaves the previous settings in force and writes a warning to the log.
+
+=== Push clients
+
+A client that does not advertise `workspace.configuration` pushes its settings in the `workspace/didChangeConfiguration` notification. The server reads the `blaise` object of `params.settings`, with the same two sub-objects:
+
+[source,json]
+----
+{"blaise":{"toolchain":{"pasbuildPath":"/pb","compilerPath":"/c"},"project":{"profiles":["debug"]}}}
+----
+
+A push payload that has no `blaise` key, or no `params.settings` at all, gives the defaults described below. A push client has no per-folder profiles: its `profiles` list under `project` is the global profile list, and it applies to every folder that has no profiles of its own. The server never asks a push client for configuration.
+
+A push payload that is malformed (for example `profiles` is not an array) is ignored, the previous settings stay in force, and a warning is written to the log.
+
+== Empty and unset values
+
+The server stores each reply in full. A new answer replaces every value from the previous one: a value that is missing from the new answer is not carried over.
+
+[cols="1,2",options="header"]
+|===
+|Value |Effect
+
+|`pasbuildPath` empty, `null` or missing
+|The executable is `pasbuild`. The name is passed to the process launcher, which normally searches the server's `PATH`.
+
+|`compilerPath` empty, `null` or missing
+|No `--compiler` argument is passed.
+
+|`profiles` empty, `null` or missing
+|No `-p` argument is passed for that folder.
+|===
+
+The server does not check that a path exists. If the executable cannot be started, the failure is a resolver failure (see below).
+
+For a pull client, the global profile list is always empty, because the `blaise.toolchain` answer carries no profiles. A folder whose `blaise.project` answer has no profiles therefore runs `pasbuild resolve` with no `-p`.
+
+== Per-folder profiles
+
+Each folder's profiles apply to the `pasbuild resolve` run for that folder. A folder whose answer has a non-empty `profiles` list uses that list. A folder without one uses the global list, which is empty for a pull client and is the `profiles` list under `project` for a push client.
+
+A client that sends no workspace folders is resolved from its root URI. Its configuration request then lists no folder, so the answer carries no profiles for that root. For a pull client the root is resolved with no `-p`.
+
+For a pull client, two folders with different profiles resolve separately with their own `-p` arguments. For example, when the folders `alpha` and `folder with space/beta` are answered with `debug` and `release`, the resolver runs once for each with `-p debug` and `-p release`.
+
+The server runs `pasbuild resolve` once per project root, not once per folder. A folder is resolved from the nearest `project.xml` at or above it; if that file belongs to an aggregator project, the aggregator is resolved instead. When two folders resolve to the same root, the first folder in the workspace folder list supplies the profiles, and the other folder's profiles are not used.
+
+A folder with no `project.xml` at or above it is not resolved. Its files are analysed on their own, as they are without a project graph.
+
+== What the resolver is given
+
+For each resolve run the server builds the arguments in this order: `resolve`, then `-p` with the profile list, then `--compiler` with the compiler path, then `-m` for a module. The server never passes `-m` for a workspace folder: the module is not set from client configuration.
+
+The fake `pasbuild` used by the tests logs one line per resolve run. For a folder at `/proj` answered with `debug`, the line contains `/proj|resolve -p debug`, which stands for `pasbuild resolve -p debug` run in that folder's project directory.
+
+== When the project graph reloads
+
+A reload resolves the workspace again and replaces the project graph when the resolve succeeds.
+
+A reload is triggered by:
+
+* `initialized`. With a pull client the first load waits for the first configuration answer (see below).
+* Any `workspace/didChangeWorkspaceFolders` notification. The reload happens for every such notification. With a pull client it also waits for the configuration answer.
+* A configuration that differs from the last applied one. For a pull client this is an answer whose values differ from the previous answer. For a push client it is a `didChangeConfiguration` payload that differs. The first answer is always applied. A reload happens at once, without the first-load wait.
+* A `workspace/didChangeWatchedFiles` notification that contains a change to a file whose URI is `project.xml` or ends in `/project.xml`. The change type (created, changed or deleted) does not matter.
+
+A reload does not happen when:
+
+* a configuration answer equals the last applied one, including after a `workspace/didChangeConfiguration` notification;
+* an answer or payload is rejected (see the warnings above);
+* a source file changes, including through `workspace/didChangeWatchedFiles`. Source changes go to the document store, not the project loader;
+* a `didChangeWatchedFiles` notification names a file other than `project.xml`.
+
+The server does not start its own file watcher for manifests in this release. A change to `project.xml` reloads only when the client reports it with `workspace/didChangeWatchedFiles`.
+
+== The first load for pull clients
+
+With a pull client the load that `initialized` requests does not start until the first configuration answer has arrived, so the first resolve already uses the answered profiles. If no answer arrives within 3000 ms, the load starts with the default settings. Any answer releases the wait, including a rejected answer or an error response.
+
+This wait also applies to reloads caused by a folder change. A later answer that differs from the previous one starts a reload at once; the wait does not apply to it.
+
+A push client has no wait. Its load starts at once with the default settings. Its first `didChangeConfiguration` is always applied, since no earlier settings exist, so it starts a second resolve even when the payload is empty.
+
+== Resolver failures
+
+A resolver failure is one of these: the executable cannot be started, `pasbuild resolve` exits with a non-zero code, or its output cannot be parsed.
+
+The server reports it as a `window/logMessage` notification of type Warning. The message names the failure and, when the resolver wrote anything to standard error, includes that output, trimmed. It is written to the log channel of the client; the server does not send a `window/showMessage` notification, so it does not show a pop-up.
+
+What happens to the project graph depends on whether a graph is already in use:
+
+* If a graph is in use, it is kept and every context in it is marked stale. Files still use that graph. A later successful reload replaces it and clears the stale marks.
+* If no graph has been applied yet, nothing changes. Files are analysed on their own.
+
+The worker never replaces the graph with a partial result from a failed resolve.
+
+== How the load runs
+
+The resolve does not run on the thread that handles messages. The server keeps one worker thread for project loads. When a reload is requested the worker runs `pasbuild resolve` and builds the graph, and the dispatcher keeps answering requests in the meantime, using the graph that is in use. When the worker finishes, it posts its result to a single slot, and the dispatcher applies the result at the start of the next message it processes. Only the newest request's result is applied: a result from an older request is discarded. A reload requested while another is running runs once more after it. On shutdown the worker is stopped and waited for up to 2000 ms.
+
+== Settings the client cannot set
+
+The client cannot set `SelectedModule` or `SelectedContextId` in this release. They stay empty, so the server never passes `-m`, and it does not choose a context from client configuration.
